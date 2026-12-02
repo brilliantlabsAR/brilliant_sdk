@@ -210,3 +210,112 @@ def test_vm_restart_unsubscribes_but_the_phone_stays(emulator, lua):
     lua("GOT = {} frame.ancs.notification_callback(function(n) GOT[#GOT + 1] = n end)")
     pump(lua)
     assert lua("return #GOT, GOT[1].uid, GOT[1].pre_existing") == (1, uid, True)
+
+
+# ------------------------------------------------------------ review cases
+
+def test_events_survive_standby(emulator, lua):
+    lua(SETUP)
+    emulator.set_ancs_available(True)
+    pump(lua)
+    lua("LOG = {}")
+    emulator.inject_ancs_notification("x")
+    lua("frame.standby(0.05)")
+    assert lua("return #LOG") == 0  # nothing runs while asleep
+    pump(lua)
+    assert lua("return #LOG, LOG[1][1]") == (1, "notif")
+
+
+def test_modified_and_removed_keep_the_notifications_fields(emulator, lua):
+    lua(SETUP)
+    emulator.set_ancs_available(True)
+    uid = emulator.inject_ancs_notification(
+        "Mum", "hi", category="social", important=True, category_count=3
+    )
+    emulator.inject_ancs_notification(uid=uid, event="modified", message="hi again")
+    pump(lua)
+    assert lua(
+        "local n = LOG[#LOG][2] return n.event, n.category, n.category_count, n.important"
+    ) == ("modified", "social", 3, True)
+    emulator.inject_ancs_notification(uid=uid, event="removed", category_count=0)
+    pump(lua)
+    assert lua("local n = LOG[#LOG][2] return n.event, n.category, n.category_count") == (
+        "removed", "social", 0,
+    )
+    with pytest.raises(ValueError):
+        emulator.inject_ancs_notification(uid=2**32 + 5)
+    with pytest.raises(ValueError):
+        emulator.inject_ancs_notification(event="removed")
+
+
+def test_one_request_at_a_time(emulator, lua):
+    lua(SETUP)
+    emulator.set_ancs_available(True)
+    uid = emulator.inject_ancs_notification("t", "m")
+    pump(lua)
+    assert lua(
+        f"local a = frame.ancs.get_notification_attributes({uid}) "
+        f"local b, why = frame.ancs.get_notification_attributes({uid}) "
+        "local c, why2 = frame.ancs.get_app_attributes('com.example') "
+        "return a, b, why, c, why2"
+    ) == (True, False, "busy", False, "busy")
+    pump(lua)  # the result is delivered: free again
+    assert lua(f"return frame.ancs.get_notification_attributes({uid})") is True
+
+
+def test_response_larger_than_the_buffer_is_too_large(emulator, lua):
+    lua(SETUP)
+    emulator.set_ancs_available(True)
+    uid = emulator.inject_ancs_notification("t", "x" * 3000)
+    lua(f"frame.ancs.get_notification_attributes({uid}, {{message=2000, title=true}})")
+    pump(lua)
+    assert lua("local a = LOG[#LOG][2] return a.uid, a.error, a.message") == (
+        uid, "too_large", None,
+    )
+    # 1016 bytes is the most a lone attribute can carry
+    lua(f"frame.ancs.get_notification_attributes({uid}, {{message=1016}})")
+    pump(lua)
+    assert lua("return #LOG[#LOG][2].message") == 1016
+    # A numeric string is a length too
+    lua(f"frame.ancs.get_notification_attributes({uid}, {{message='5'}})")
+    pump(lua)
+    assert lua("return #LOG[#LOG][2].message") == 5
+
+
+def test_requests_without_a_subscription_time_out(emulator, lua):
+    lua("GOT = {} frame.ancs.attributes_callback(function(a) GOT[#GOT + 1] = a end)")
+    emulator.set_ancs_available(True)
+    uid = emulator.inject_ancs_notification("t", "m")
+    assert lua(f"return frame.ancs.get_notification_attributes({uid})") is True
+    pump(lua)
+    assert lua("return GOT[1].uid, GOT[1].error, GOT[1].title") == (uid, "timeout", None)
+
+
+def test_app_identifier_is_checked_before_availability(lua):
+    assert lua("return frame.ancs.get_app_attributes('')") == (
+        False, "invalid_app_identifier",
+    )
+    assert lua("return frame.ancs.get_app_attributes(string.rep('a', 161))") == (
+        False, "invalid_app_identifier",
+    )
+
+
+def test_phone_connecting_after_subscription_and_going_away(emulator, lua):
+    uid = emulator.inject_ancs_notification("held", "é€")
+    lua(SETUP)
+    emulator.set_ancs_available(True)
+    pump(lua)
+    assert lua("return LOG[#LOG][1], LOG[#LOG][2].uid, LOG[#LOG][2].pre_existing") == (
+        "notif", uid, True,
+    )
+    lua(f"frame.ancs.get_notification_attributes({uid}, {{message=true, message_size=true}})")
+    pump(lua)
+    # UTF-8 from the phone arrives as its bytes
+    assert lua("local a = LOG[#LOG][2] return #a.message, a.message_size") == (5, 5)
+    lua("frame.ancs.notification_callback(nil)")
+    assert lua("return frame.ancs.is_subscribed()") is False
+    emulator.set_ancs_available(False)
+    pump(lua)
+    assert lua("return LOG[#LOG][1], LOG[#LOG][2], frame.ancs.is_available()") == (
+        "avail", False, False,
+    )

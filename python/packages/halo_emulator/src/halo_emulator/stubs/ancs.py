@@ -4,7 +4,9 @@ Mirrors Halo firmware lua_ancs.c. There is no phone: a test plays the
 iPhone through HaloEmulator.set_ancs_available() and
 inject_ancs_notification(). Events and results are queued as on firmware
 (with its queue lengths) and delivered to the Lua callbacks on the Lua
-thread, the next time the script yields in frame.sleep().
+thread, the next time the script yields in frame.sleep(). One request is
+in flight at a time: until its result has been delivered, another is
+refused with "busy".
 """
 from __future__ import annotations
 
@@ -14,6 +16,7 @@ from typing import Any, Callable
 
 from halo_emulator.stubs._lua import (
     check_integer,
+    _str_to_number,
     is_number,
     is_table,
     lua_typename,
@@ -79,7 +82,7 @@ class AncsStub:
         self._runtime: Any = None  # lupa runtime, set by build_lua_runtime
         # Asks the emulator to run drain() on the Lua thread
         self._signal: Callable[[], None] = lambda: None
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._callbacks: dict[str, Callable | None] = dict.fromkeys(
             ("notification", "attributes", "app_attributes", "action",
              "availability")
@@ -98,6 +101,9 @@ class AncsStub:
         self._app_q: deque[dict[str, Any]] = deque(maxlen=_RESULT_QUEUE_LEN)
         self._action_q: deque[dict[str, Any]] = deque(maxlen=_ACTION_QUEUE_LEN)
         self._availability_pending: bool | None = None
+        # One request at a time, as on firmware: busy until its result is
+        # handed to the script
+        self._busy = False
 
     def reset(self) -> None:
         """VM start: callbacks and queued events are dropped, which also
@@ -114,6 +120,7 @@ class AncsStub:
         self._app_q.clear()
         self._action_q.clear()
         self._availability_pending = None
+        self._busy = False
 
     # ---- called from Python (test / host): the phone ----
 
@@ -129,10 +136,11 @@ class AncsStub:
         self._signal()
 
     def set_app_name(self, app_identifier: str, display_name: str | None) -> None:
-        if display_name is None:
-            self._app_names.pop(app_identifier, None)
-        else:
-            self._app_names[app_identifier] = display_name
+        with self._lock:
+            if display_name is None:
+                self._app_names.pop(app_identifier, None)
+            else:
+                self._app_names[app_identifier] = display_name
 
     def fail_next(self, request: str, error: str) -> None:
         if request not in ("attributes", "app_attributes", "action"):
@@ -141,7 +149,8 @@ class AncsStub:
             )
         if error not in ERRORS:
             raise ValueError(f"error must be one of {', '.join(ERRORS)}")
-        self._next_error[request] = error
+        with self._lock:
+            self._next_error[request] = error
 
     def actions(self) -> list[tuple[int, str]]:
         return list(self._actions)
@@ -160,40 +169,52 @@ class AncsStub:
 
     def notify(
         self, *, uid: int | None, event: str, category: Any,
-        category_count: int, silent: bool, important: bool,
-        pre_existing: bool, attrs: dict[str, Any],
+        category_count: int | None, silent: bool | None,
+        important: bool | None, pre_existing: bool, attrs: dict[str, Any],
     ) -> int:
+        """A notification event from the phone. Fields left as None keep
+        what the phone already holds for that uid (or the defaults)."""
         if event not in EVENTS:
             raise ValueError("event must be 'added', 'modified' or 'removed'")
         if isinstance(category, str):
             if category not in CATEGORIES:
                 raise ValueError(f"unknown category {category!r}")
             category = CATEGORIES.index(category)
+        if category is not None and not 0 <= category <= 255:
+            raise ValueError("category must be 0-255")
+        if category_count is not None and not 0 <= category_count <= 255:
+            raise ValueError("category_count must be 0-255")
+        if uid is not None and not 0 <= uid <= 0xFFFFFFFF:
+            raise ValueError("uid must fit 32 bits")
         with self._lock:
             if uid is None:
                 if event != "added":
                     raise ValueError(f"a {event!r} event needs a uid")
                 uid = self._next_uid
-            self._next_uid = max(self._next_uid, uid + 1)
+            self._next_uid = max(self._next_uid, (uid + 1) & 0xFFFFFFFF)
+            fresh = {
+                "uid": uid, "category_id": 0, "category_count": 1,
+                "silent": False, "important": False, "attrs": {},
+            }
             if event == "removed":
-                known = self._notifications.pop(uid, None) or {}
+                known = self._notifications.pop(uid, None) or fresh
+            elif event == "added":
+                known = self._notifications[uid] = fresh  # replaces a re-used uid
             else:
-                known = self._notifications.setdefault(uid, {})
-            if event != "removed" or not known:
-                known.update(
-                    uid=uid, category_id=int(category),
-                    category_count=int(category_count), silent=bool(silent),
-                    important=bool(important),
-                )
-            known.setdefault("attrs", {}).update(
+                known = self._notifications.setdefault(uid, fresh)
+            for key, value in (
+                ("category_id", category), ("category_count", category_count),
+                ("silent", silent), ("important", important),
+            ):
+                if value is not None:
+                    known[key] = int(value) if key.startswith("cat") else bool(value)
+            known["attrs"].update(
                 {k: v for k, v in attrs.items() if v is not None}
             )
             a = known["attrs"]
-            known["positive_action"] = "positive_action_label" in a
-            known["negative_action"] = "negative_action_label" in a
-            subscribed = (
-                self._available and self._callbacks["notification"] is not None
-            )
+            known["positive_action"] = bool(a.get("positive_action_label"))
+            known["negative_action"] = bool(a.get("negative_action_label"))
+            subscribed = self._subscribed()
             if subscribed:
                 self._queue_notification(
                     {**known, "event": event, "pre_existing": bool(pre_existing)}
@@ -201,6 +222,9 @@ class AncsStub:
         if subscribed:
             self._signal()
         return uid
+
+    def _subscribed(self) -> bool:
+        return self._available and self._callbacks["notification"] is not None
 
     # ---- called on the Lua thread by the emulator's event loop ----
 
@@ -217,10 +241,13 @@ class AncsStub:
                     self._notif_dropped = 0
                 elif self._attr_q:
                     kind, item = "attributes", self._attr_q.popleft()
+                    self._busy = False
                 elif self._app_q:
                     kind, item = "app_attributes", self._app_q.popleft()
+                    self._busy = False
                 elif self._action_q:
                     kind, item = "action", self._action_q.popleft()
+                    self._busy = False
                 else:
                     return
                 callback = self._callbacks[kind]
@@ -269,11 +296,13 @@ class AncsStub:
     def notification_callback(self, func: Any = None) -> None:
         """Registering subscribes (the phone replays what it holds, with
         pre_existing=true); nil unsubscribes."""
-        was = self._callbacks["notification"] is not None
-        self._set_callback("notification", func)
-        if func is not None and not was and self._available:
-            with self._lock:
+        with self._lock:
+            was = self._callbacks["notification"] is not None
+            self._set_callback("notification", func)
+            replay = func is not None and not was and self._available
+            if replay:
                 self._replay()
+        if replay:
             self._signal()
 
     def attributes_callback(self, func: Any = None) -> None:
@@ -298,7 +327,8 @@ class AncsStub:
         return self._available
 
     def is_subscribed(self) -> bool:
-        return self._available and self._callbacks["notification"] is not None
+        with self._lock:
+            return self._subscribed()
 
     @staticmethod
     def _parse_request(opts: Any) -> dict[str, int]:
@@ -308,6 +338,7 @@ class AncsStub:
             if value is None:
                 continue
             limit = default
+            value = _str_to_number(value)  # lua_isnumber takes "5" too
             if is_number(value):
                 limit = max(0, min(to_integer(value), 0xFFFF))
             elif not truthy(value):
@@ -330,58 +361,79 @@ class AncsStub:
             request = self._parse_request(opts)
             if not request:
                 raise ValueError("no attributes requested")
-        if not self._available:
-            return False, "unavailable"
-        result: dict[str, Any] = {"uid": uid}
-        error = self._next_error.pop("attributes", None)
-        n = self._notifications.get(uid)
-        if error is None and n is None:
-            error = "invalid_parameter"  # the phone does not know this uid
-        if error is not None:
-            result["error"] = error
-        else:
-            attrs = n["attrs"]
-            room = _RESPONSE_BUF_SIZE
-            for name, limit in request.items():
-                if name == "message_size":
-                    value: Any = str(len(str(attrs.get("message", "")).encode()))
-                    if "message" not in attrs:
-                        continue
-                else:
-                    value = attrs.get(name)
-                if value is None or value == "":
-                    continue  # not available on the phone
-                data = str(value).encode("utf-8")
-                if limit:
-                    data = data[:limit]
-                data = data[:room]
-                room -= len(data)
-                if not data:
-                    continue
-                result[name] = (
-                    int(data) if name == "message_size"
-                    else data.decode("latin-1")
-                )
         with self._lock:
+            refused = self._begin()
+            if refused:
+                return False, refused
+            result: dict[str, Any] = {"uid": uid}
+            error = self._next_error.pop("attributes", None) or self._no_data_source()
+            n = self._notifications.get(uid)
+            if error is None and n is None:
+                error = "invalid_parameter"  # the phone does not know this uid
+            if error is None:
+                attrs = n["attrs"]
+                fields: dict[str, Any] = {}
+                size = 5  # command id and uid
+                for name, limit in request.items():
+                    if name == "message_size":
+                        value: Any = attrs.get("message")
+                        if value is not None:
+                            value = str(len(str(value).encode("utf-8")))
+                    else:
+                        value = attrs.get(name)
+                    data = b"" if value is None else str(value).encode("utf-8")
+                    if limit:
+                        data = data[:limit]
+                    size += 3 + len(data)  # id, length, data
+                    if data:  # length 0: not available on the phone
+                        fields[name] = (
+                            int(data) if name == "message_size"
+                            else data.decode("latin-1")
+                        )
+                if size > _RESPONSE_BUF_SIZE:
+                    error = "too_large"
+                else:
+                    result.update(fields)
+            if error is not None:
+                result["error"] = error
             self._attr_q.append(result)
         self._signal()
         return True
 
+    def _begin(self) -> str | None:
+        """Why a request is refused, or None after marking one in flight."""
+        if not self._available:
+            return "unavailable"
+        if self._busy:
+            return "busy"
+        self._busy = True
+        return None
+
+    def _no_data_source(self) -> str | None:
+        # Responses arrive on a characteristic firmware enables only while
+        # subscribed; without it the request times out (after 15 s on a
+        # device, at once here)
+        return None if self._subscribed() else "timeout"
+
     def get_app_attributes(self, app_identifier: Any = None) -> Any:
         app_id = _check_string(app_identifier, 1, "get_app_attributes")
-        if not self._available:
-            return False, "unavailable"
-        if not app_id or len(app_id) > _APP_ID_MAX:
+        if not app_id or len(app_id.encode("latin-1")) > _APP_ID_MAX:
             return False, "invalid_app_identifier"
-        result: dict[str, Any] = {"app_identifier": app_id}
-        error = self._next_error.pop("app_attributes", None)
-        if error is not None:
-            result["error"] = error
-        elif app_id in self._app_names:
-            name = self._app_names[app_id].encode("utf-8")[:_APP_NAME_MAX]
-            if name:
-                result["display_name"] = name.decode("latin-1")
         with self._lock:
+            refused = self._begin()
+            if refused:
+                return False, refused
+            result: dict[str, Any] = {"app_identifier": app_id}
+            error = (
+                self._next_error.pop("app_attributes", None)
+                or self._no_data_source()
+            )
+            if error is not None:
+                result["error"] = error
+            elif app_id in self._app_names:
+                name = self._app_names[app_id].encode("utf-8")[:_APP_NAME_MAX]
+                if name:
+                    result["display_name"] = name.decode("latin-1")
             self._app_q.append(result)
         self._signal()
         return True
@@ -391,20 +443,21 @@ class AncsStub:
         action = _check_string(action, 2, "perform_action")
         if action not in ("positive", "negative"):
             raise ValueError('action must be "positive" or "negative"')
-        if not self._available:
-            return False, "unavailable"
-        result: dict[str, Any] = {"uid": uid, "action": action}
-        error = self._next_error.pop("action", None)
-        n = self._notifications.get(uid)
-        if error is None and n is None:
-            error = "invalid_parameter"
-        elif error is None and not n[f"{action}_action"]:
-            error = "action_failed"
-        if error is not None:
-            result["error"] = error
-        else:
-            self._actions.append((uid, action))
         with self._lock:
+            refused = self._begin()
+            if refused:
+                return False, refused
+            result: dict[str, Any] = {"uid": uid, "action": action}
+            error = self._next_error.pop("action", None)
+            n = self._notifications.get(uid)
+            if error is None and n is None:
+                error = "invalid_parameter"
+            elif error is None and not n[f"{action}_action"]:
+                error = "action_failed"
+            if error is not None:
+                result["error"] = error
+            else:
+                self._actions.append((uid, action))
             self._action_q.append(result)
         self._signal()
         return True

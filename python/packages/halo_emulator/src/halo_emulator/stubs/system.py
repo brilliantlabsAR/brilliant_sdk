@@ -112,17 +112,26 @@ class SystemStub:
     # deadline was reached, or None deadline = wait indefinitely).
     def _wait_for_wake(self, seconds: float | None) -> str:
         deadline = None if seconds is None else time.monotonic() + seconds
-        while deadline is None or time.monotonic() < deadline:
-            if self._stop_event.is_set():
-                raise EmulatorStopException("Emulator stopped")
-            for event in self._event_queue.drain():
-                if event.type == "stop":
+        # ANCS events are not a wake source, but they stay pending and are
+        # delivered once the script runs again
+        held = []
+        try:
+            while deadline is None or time.monotonic() < deadline:
+                if self._stop_event.is_set():
                     raise EmulatorStopException("Emulator stopped")
-                source = _WAKE_SOURCES.get(event.type)
-                if source is not None:
-                    return source
-            time.sleep(0.001)
-        return "timeout"
+                for event in self._event_queue.drain():
+                    if event.type == "stop":
+                        raise EmulatorStopException("Emulator stopped")
+                    source = _WAKE_SOURCES.get(event.type)
+                    if source is not None:
+                        return source
+                    if event.type == "ancs":
+                        held.append(event)
+                time.sleep(0.001)
+            return "timeout"
+        finally:
+            for event in held[:1]:
+                self._event_queue.put(event)
 
     def sleep(self, seconds: float | None = None) -> None:
         """frame.sleep(s). With no argument (or 0) the firmware deep-sleeps

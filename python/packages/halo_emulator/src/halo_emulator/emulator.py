@@ -287,24 +287,25 @@ class HaloEmulator:
         *,
         uid: int | None = None,
         event: str = "added",
-        category: str | int = "other",
+        category: str | int | None = None,
         app_identifier: str | None = None,
         subtitle: str | None = None,
         date: str | None = None,
         positive_action_label: str | None = None,
         negative_action_label: str | None = None,
-        category_count: int = 1,
-        silent: bool = False,
-        important: bool = False,
+        category_count: int | None = None,
+        silent: bool | None = None,
+        important: bool | None = None,
         pre_existing: bool = False,
     ) -> int:
         """Play the phone posting, changing (``event="modified"``) or
         clearing (``event="removed"``) a notification, and return its uid.
 
         The Lua notification callback gets the event if the script is
-        subscribed; the phone keeps the notification either way, so
-        frame.ancs.get_notification_attributes(uid) can fetch its text and
-        a later subscription replays it with ``pre_existing=true``. The
+        subscribed; the phone keeps the notification either way, so a
+        later subscription replays it with ``pre_existing=true``. For a
+        ``"modified"`` or ``"removed"`` event, anything not given keeps
+        the notification's current value. The
         action labels decide whether frame.ancs.perform_action() can
         succeed. ``date`` is ``yyyyMMdd'T'HHmmSS``."""
         return self._ancs.notify(

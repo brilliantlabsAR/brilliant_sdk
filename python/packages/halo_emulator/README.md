@@ -404,15 +404,18 @@ connects it, and `emu.inject_ancs_notification(title, message, ...)` posts
 (or, with `event="modified"`/`"removed"` and a `uid`, changes or clears) a
 notification and returns its uid. The phone keeps what it was given, so a
 script that subscribes later is sent it with `pre_existing=true`, and
-`get_notification_attributes()` returns its text.
+`get_notification_attributes()` returns its text (while subscribed:
+without a notification callback the two get requests end in `"timeout"`,
+as they would on a device, though at once rather than after 15 s).
 `emu.set_ancs_app_name(id, name)` supplies app display names,
 `emu.inject_ancs_error(request, error)` makes the next request fail, and
 `emu.get_ancs_actions()` lists the actions the script performed. Requests
-return `true`, or `false` and a reason (`"unavailable"` without a phone);
-callbacks run when the script next yields in `frame.sleep()`, and the
-queues have the firmware's lengths (16 notifications, with `dropped` set
-when older ones were lost). Not emulated: `"busy"` (requests never overlap
-here) and pairing.
+return `true`, or `false` and a reason: `"unavailable"` without a phone, or
+`"busy"` while an earlier request's result has not been delivered yet.
+Callbacks run when the script next yields in `frame.sleep()`, and at most
+16 notifications are queued (`dropped` reports older ones that were lost).
+A response over the firmware's 1024-byte buffer is `error="too_large"`.
+Not emulated: pairing.
 
 ### Sound — `frame.sound.*` *(no audio output)*
 `play(name, [opts])`, `play_async(name, [opts])`, `stop()`, `is_playing()` — the
