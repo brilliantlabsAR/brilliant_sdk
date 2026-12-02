@@ -40,6 +40,23 @@ class SoundStub:
                     volume = int(opts.volume)
             except AttributeError:
                 pass
+            # Loudness fields added in firmware 0.8.28; same ranges as
+            # frame.speaker.start{}, checked before the sample rate
+            budget = gain = 0
+            try:
+                if opts.budget is not None:
+                    budget = int(opts.budget)
+            except AttributeError:
+                pass
+            try:
+                if opts.gain is not None:
+                    gain = int(opts.gain)
+            except AttributeError:
+                pass
+            if budget != 0 and not 10 <= budget <= 100:
+                raise ValueError("budget must be 10-100")
+            if not 0 <= gain <= 12:
+                raise ValueError("gain must be 0-12 dB")
         if sample_rate not in (8000, 16000):
             raise ValueError("sample_rate must be 8000 or 16000")
         return sample_rate, duration_ms, volume

@@ -124,6 +124,8 @@ def build_lua_runtime(
     microphone._runtime = rt
     system._runtime = rt
     system._microphone = microphone
+    speaker._runtime = rt
+    bluetooth._runtime = rt
 
     g = rt.globals()
 
@@ -194,6 +196,7 @@ def build_lua_runtime(
     bt_tbl.receive_callback = bluetooth.receive_callback
     bt_tbl.receive_buffer_size = bluetooth.receive_buffer_size
     bt_tbl.connection_interval = bluetooth.connection_interval
+    bt_tbl.le_audio = bluetooth.le_audio
     frame.bluetooth = bt_tbl
 
     # ---- imu ----
@@ -217,6 +220,9 @@ def build_lua_runtime(
     spk_tbl.play = speaker.play
     spk_tbl.volume = speaker.volume
     spk_tbl.stop = speaker.stop
+    spk_tbl.stats = speaker.stats
+    spk_tbl.invert = speaker.invert
+    spk_tbl.le_audio = speaker.le_audio
     frame.speaker = spk_tbl
 
     # ---- microphone (no audio capture; inject data from Python) ----
@@ -224,6 +230,8 @@ def build_lua_runtime(
     mic_tbl.start = microphone.start
     mic_tbl.read = microphone.read
     mic_tbl.gain = microphone.gain
+    mic_tbl.le_audio = microphone.le_audio
+    mic_tbl.aec_tune = microphone.aec_tune
     mic_tbl.stop = microphone.stop
     mic_tbl.status = microphone.status
     mic_tbl.aec = microphone.aec
