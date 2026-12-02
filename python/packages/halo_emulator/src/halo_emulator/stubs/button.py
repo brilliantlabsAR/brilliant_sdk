@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from typing import Callable
 
+from halo_emulator.stubs import _lua
 from halo_emulator.stubs.system import call_protected
 
 
@@ -14,13 +15,16 @@ class ButtonStub:
 
     # ---- called from Lua ----
 
-    def single(self, func: Callable | None) -> None:
+    def single(self, func: Callable | None = None) -> None:
+        _lua.check_callback(func)
         self._single_cb = func
 
-    def double(self, func: Callable | None) -> None:
+    def double(self, func: Callable | None = None) -> None:
+        _lua.check_callback(func)
         self._double_cb = func
 
-    def long(self, func: Callable | None) -> None:
+    def long(self, func: Callable | None = None) -> None:
+        _lua.check_callback(func)
         self._long_cb = func
 
     def reset(self) -> None:

@@ -10,29 +10,33 @@ import threading
 import time
 from typing import Any
 
+from halo_emulator.stubs import _lua
 from halo_emulator.stubs._lua import check_integer, check_table
 
 # Preset table from firmware sfxr.c
 SOUND_PRESETS = ("pickup", "laser", "explosion", "powerup", "hit", "jump", "blip")
 
 _ENOENT = -2
+_EBUSY = -16
+_EINVAL = -22
 
 
 class SoundStub:
     def __init__(self, stop_event: threading.Event) -> None:
         self._stop_event = stop_event
         self._playing_until: float = 0.0
+        self._speaker: Any = None  # SpeakerStub, set by build_lua_runtime
 
     @staticmethod
-    def _read_options(opts: Any) -> tuple[int, int, int]:
+    def _read_options(opts: Any, func: str) -> tuple[int, int, int]:
         sample_rate, duration_ms, volume = 16000, 1000, 20
         if opts is not None:
-            check_table(opts, 2, "play")
+            check_table(opts, 2, func)
 
             def field(name: str, default: int) -> int:
                 # luaL_checkinteger on the field: nil keeps the default
                 value = opts[name]
-                return default if value is None else check_integer(value, -1, "play")
+                return default if value is None else check_integer(value, -1, func)
 
             field("seed", 0)  # checked; the emulator synthesizes nothing
             sample_rate = field("sample_rate", sample_rate)
@@ -50,16 +54,39 @@ class SoundStub:
             raise ValueError("sample_rate must be 8000 or 16000")
         return sample_rate, duration_ms, volume
 
-    def _start(self, name: str, opts: Any) -> tuple[None, str, int] | None:
-        _rate, duration_ms, _volume = self._read_options(opts)
-        if str(name) not in SOUND_PRESETS:
+    def _start(
+        self, name: Any, opts: Any, func: str
+    ) -> tuple[None, str, int] | None:
+        name = _lua.check_string(name, 1, func)
+        if isinstance(name, bytes):
+            name = name.decode("latin-1")
+        _rate, duration_ms, volume = self._read_options(opts, func)
+        # Zero or negative means "the default"
+        if duration_ms <= 0:
+            duration_ms = 1000
+        if volume < 0:
+            volume = 20
+        bad_args = duration_ms > 10000 or volume > 100
+        unknown = name not in SOUND_PRESETS
+        # play looks the preset up first; play_async checks the options first
+        if func == "play":
+            bad_args = bad_args and not unknown
+        if bad_args:
+            return (None, "invalid sound arguments", _EINVAL)
+        if unknown:
             return (None, "unknown sound preset", _ENOENT)
+        # One owner at a time: a frame.speaker stream or a sound that is
+        # still playing keeps the speaker
+        if self.is_playing() or (
+            self._speaker is not None and self._speaker._streaming
+        ):
+            return (None, "speaker is busy", _EBUSY)
         self._playing_until = time.monotonic() + duration_ms / 1000.0
         return None  # success; duration already armed
 
-    def play(self, name: str, opts: Any = None) -> object:
+    def play(self, name: Any = None, opts: Any = None) -> object:
         """Blocking play: returns after the sound's duration has elapsed."""
-        err = self._start(name, opts)
+        err = self._start(name, opts, "play")
         if err is not None:
             return err
         # Block like the hardware does, but stay stoppable
@@ -69,8 +96,8 @@ class SoundStub:
             time.sleep(0.005)
         return True
 
-    def play_async(self, name: str, opts: Any = None) -> object:
-        err = self._start(name, opts)
+    def play_async(self, name: Any = None, opts: Any = None) -> object:
+        err = self._start(name, opts, "play_async")
         if err is not None:
             return err
         return True

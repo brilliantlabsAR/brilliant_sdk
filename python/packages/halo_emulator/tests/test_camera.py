@@ -2,6 +2,8 @@
 device-side camera library running end to end."""
 from __future__ import annotations
 
+import re
+
 import io
 import time
 from pathlib import Path
@@ -23,7 +25,10 @@ def lua(emulator):
 
 
 def err(lua, call: str) -> str:
-    return lua(f"local ok, e = pcall(function() {call} end) assert(not ok) return e")
+    # A stub error carries the caller's position, as luaL_error gives it;
+    # the tests compare the message
+    e = lua(f"local ok, e = pcall(function() {call} end) assert(not ok) return e")
+    return re.sub(r'^\[string "[^"]*"\]:\d+: ', "", e) if isinstance(e, str) else e
 
 
 def read_all(lua, fn: str = "read") -> bytes:

@@ -38,6 +38,9 @@
     parameters
 * `frame.sound.play()` / `play_async()` validate the `budget` and `gain`
   options added in firmware 0.8.28
+* `HaloEmulator.set_bluetooth_connected()` and `set_le_audio_active()`: test
+  hooks for a dropped connection and for a phone holding the speaker or
+  microphone over LE Audio
 
 ### Changed
 
@@ -51,6 +54,37 @@
   in the emulator
 * Arguments beyond the ones a `frame.*` function takes are ignored, as on
   firmware (they raised a `TypeError`)
+* An error from a `frame.*` function or `require()` now starts with the
+  position of the calling Lua code (`[string "..."]:3: not connected`), as
+  `luaL_error` gives it on the device. It had no position. Code that compares
+  the whole error string must match on the message
+* `frame.HARDWARE_VERSION` is `"halo"`, the device's value (was
+  `"EMULATOR"`); `frame.SE_REVISION` is gone, as firmware only has
+  `frame.get_se_revision()`. `frame.GIT_TAG == "emulator"` still identifies
+  the emulator
+* `frame.time.utc()` reads time since the emulator was created until the app
+  sets the clock, as a device reads uptime. It read the host's clock
+* `frame.stay_awake()` starts false on every VM start (was true and kept),
+  takes only a boolean, and rejects a second argument
+* `frame.battery_level()`, `frame.battery_voltage()` and the values of
+  `frame.imu.raw()` are floats; `frame.wakeup_source()` is `"unknown"` after
+  a cold start (was `"timeout"`); `frame.get_eui()` is 16 hex digits
+* `frame.imu.tap_config({...})` returns nothing (it returned the table); read
+  the values back with `tap_config()`
+* `frame.compression.decompress()` decodes one LZ4 block at a time into a
+  `block_size` buffer with one callback per block, as firmware does. A block
+  larger than `block_size` now fails (the output was re-chunked), as do
+  stored blocks, and the errors are the firmware's ("decompression failed:
+  -21"). An error in the process function is re-raised as it is
+* `frame.bluetooth.send()` splits data into `max_length()`-byte packets,
+  raises "not connected" when disconnected, and rejects values that are not
+  strings or numbers (`send(nil)` sent the text "None")
+* A VM start stops `frame.speaker` and `frame.microphone`, clears
+  `microphone.voice()`, puts `bluetooth.receive_buffer_size()` back to 4096
+  and discards Bluetooth data that had not been delivered
+* The speaker has one owner: `frame.sound.play()` / `play_async()` return
+  `nil, "speaker is busy", -16` while a `frame.speaker` stream or another
+  sound is playing, and `frame.speaker.start{}` fails while a sound plays
 
 ### Fixed
 
@@ -123,6 +157,27 @@
 * `pcall` no longer swallows `frame.reboot()`, deep `frame.sleep()`,
   `frame.ship_mode()` or the `frame.light_sleep()` restart: the next
   `frame.*` call unwinds the script
+* Functions tell a missing argument from `nil`, as firmware does. Callback
+  setters (`frame.button.*`, `imu.tap_callback`, `bluetooth.receive_callback`,
+  `compression.process_function`, `microphone.aad_callback`) clear on `nil`
+  and raise "expected function or nil" for no argument or a non-function;
+  `frame.sleep(nil)`, `time.utc(nil)`, `speaker.volume(nil)`,
+  `microphone.gain(nil)` and similar are setter calls with a bad argument,
+  not getters
+* Argument checks and error text follow firmware in `frame.sleep`,
+  `light_sleep`, `standby` (negative and non-number values), `frame.time.*`
+  (types; `zone` parses as `sscanf` does), `imu.tap_config` (types, option
+  names, "failed to set threshold: -22", the order fields are applied in),
+  `imu.config` (table required; accelerometer rate and range checked),
+  `speaker.start{}` fields, `speaker.volume`, `speaker.play`,
+  `microphone.read`, `microphone.diag`, `microphone.aad_callback` (threshold
+  60-100 dB, silent period 0-10000 ms), `bluetooth.receive_buffer_size`,
+  `bluetooth.connection_interval` (stored in 1.25 ms units) and
+  `frame.sound` (`duration_ms` over 10000 or `volume` over 100 return
+  `nil, "invalid sound arguments", -22`)
+* `frame.microphone.read()` is byte-accurate in LC3 mode (it dropped an odd
+  last byte), and the capture buffer holds 64 KiB, discarding the oldest data
+* `frame.ship_mode()` raises "cannot enter ship mode while charging"
 
 ## 2.3.0
 

@@ -7,6 +7,7 @@ import threading
 from typing import Callable, Any
 
 from halo_emulator.event_queue import EventQueue, Event
+from halo_emulator.stubs import _lua
 
 
 class EmulatorStopException(Exception):
@@ -79,9 +80,9 @@ class SystemStub:
         self._battery_level: int = 85
         self._battery_voltage: int = 4100  # mV
         self._battery_charging: bool = False
-        self._wakeup_src: str = "timeout"
-        self._eui: str = "EMUEMU00EMUEMU00"
-        self._stay_awake_flag: bool = True
+        self._wakeup_src: str = "unknown"  # cold boot
+        self._eui: str = "2CF7F10000000001"
+        self._stay_awake_flag: bool = False
         # A stop or restart that Lua code caught with pcall: every later
         # frame.* call raises it again, so the script still unwinds (the
         # firmware re-raises on every VM instruction). Cleared by the
@@ -133,25 +134,45 @@ class SystemStub:
             for event in held[:1]:
                 self._event_queue.put(event)
 
-    def sleep(self, seconds: float | None = None) -> None:
+    def reset(self) -> None:
+        """VM start: stay_awake goes back to false."""
+        self._stay_awake_flag = False
+
+    @staticmethod
+    def _timeout(seconds: Any, func: str) -> float | None:
+        """The optional timeout of light_sleep/standby: none (or 0) waits
+        indefinitely."""
+        if _lua.nargs() == 0:
+            return None
+        seconds = _lua.check_number(seconds, 1, func)
+        if seconds < 0:
+            raise ValueError("timeout must be non-negative")
+        return float(seconds) if int(seconds * 1000) > 0 else None
+
+    def sleep(self, seconds: Any = None) -> None:
         """frame.sleep(s). With no argument (or 0) the firmware deep-sleeps
         (BLE dropped; wake behaves like a reboot) — the emulator stops."""
-        if not seconds:
+        if _lua.nargs() == 0:
+            raise EmulatorStopException("frame.sleep() deep sleep (shutdown)")
+        seconds = _lua.check_number(seconds, 1, "sleep")
+        if seconds < 0:
+            raise ValueError("sleep duration must be non-negative")
+        if seconds == 0:
             raise EmulatorStopException("frame.sleep() deep sleep (shutdown)")
         self._poll(float(seconds))
 
-    def light_sleep(self, seconds: float | None = None) -> None:
+    def light_sleep(self, seconds: Any = None) -> None:
         """Light sleep: on wake the firmware restarts the Lua VM and runs
         main.lua from the top — nothing after this call executes."""
         self._wakeup_src = self._wait_for_wake(
-            float(seconds) if seconds else None
+            self._timeout(seconds, "light_sleep")
         )
         raise EmulatorRestartException("light_sleep wake")
 
-    def standby(self, seconds: float | None = None) -> None:
+    def standby(self, seconds: Any = None) -> None:
         """Standby resumes in place: execution continues after the call."""
         self._wakeup_src = self._wait_for_wake(
-            float(seconds) if seconds else None
+            self._timeout(seconds, "standby")
         )
 
     def yield_(self) -> None:
@@ -163,25 +184,36 @@ class SystemStub:
                 raise EmulatorStopException("Emulator stopped")
             self._dispatch_fn(event)
 
-    def stay_awake(self, enabled: bool | None = None) -> bool | None:
-        if enabled is None:
+    def stay_awake(self, enabled: Any = None) -> bool | None:
+        n = _lua.nargs()
+        if n > 1:
+            raise TypeError("expected 0 or 1 arguments")
+        if n == 0:
             return self._stay_awake_flag
-        self._stay_awake_flag = bool(enabled)
+        if not isinstance(enabled, bool):
+            raise TypeError(
+                "bad argument #1 to 'stay_awake' "
+                f"(boolean expected, got {_lua.lua_typename(enabled)})"
+            )
+        self._stay_awake_flag = enabled
         return None
 
     def reboot(self) -> None:
         raise EmulatorStopException("frame.reboot() called")
 
-    def battery_level(self) -> int:
-        return self._battery_level
+    # Firmware pushes both battery readings as floats (85.0, 4100.0)
+    def battery_level(self) -> float:
+        return float(self._battery_level)
 
-    def battery_voltage(self) -> int:
-        return self._battery_voltage
+    def battery_voltage(self) -> float:
+        return float(self._battery_voltage)
 
     def battery_charging(self) -> bool:
         return self._battery_charging
 
     def ship_mode(self) -> None:
+        if self._battery_charging:
+            raise RuntimeError("cannot enter ship mode while charging")
         raise EmulatorStopException("frame.ship_mode() called")
 
     def charge(self, enable: bool | None = None) -> None:

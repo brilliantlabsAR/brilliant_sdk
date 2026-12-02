@@ -73,9 +73,9 @@ def check_integer(value: Any, arg: int, func: str) -> int:
     must be integral and fit 64 bits."""
     number = _str_to_number(value)
     if isinstance(number, bool) or not isinstance(number, (int, float)):
-        got = "no value" if value is None else lua_typename(value)
         raise TypeError(
-            f"bad argument #{arg} to '{func}' (number expected, got {got})"
+            f"bad argument #{arg} to '{func}' "
+            f"(number expected, got {got_name(value, arg)})"
         )
     if isinstance(number, float):
         if not number.is_integer() or not -(2.0 ** 63) <= number < 2.0 ** 63:
@@ -98,3 +98,80 @@ def opt_integer(value: Any, default: int) -> int:
     if not is_number(value):
         return default
     return to_integer(value)
+
+
+# How many arguments Lua passed to the stub that is running. The guard in
+# lua_runtime sets it before each call. Read it at the top of a stub, before
+# anything that can run a Lua callback (which would overwrite it).
+_nargs = 0
+
+
+def set_nargs(n: int) -> None:
+    global _nargs
+    _nargs = n
+
+
+def nargs() -> int:
+    """Argument count of the current stub call, as lua_gettop() gives it.
+
+    Lets a stub tell `f()` from `f(nil)`, which firmware does with
+    lua_isnil / lua_isnone and the luaL_check* functions.
+    """
+    return _nargs
+
+
+def got_name(value: Any, arg: int) -> str:
+    """The type name luaL_typeerror reports: "no value" for an argument
+    that was not passed, "nil" for one passed as nil."""
+    if value is None and arg > _nargs:
+        return "no value"
+    return lua_typename(value)
+
+
+def check_number(value: Any, arg: int, func: str) -> Any:
+    """luaL_checknumber: a number, or a string that reads as one."""
+    number = _str_to_number(value)
+    if isinstance(number, bool) or not isinstance(number, (int, float)):
+        raise TypeError(
+            f"bad argument #{arg} to '{func}' "
+            f"(number expected, got {got_name(value, arg)})"
+        )
+    return number
+
+
+def check_string(value: Any, arg: int, func: str) -> Any:
+    """luaL_checkstring: a string, or a number (which Lua converts)."""
+    if isinstance(value, (str, bytes)):
+        return value
+    if is_number(value):
+        return number_text(value)
+    raise TypeError(
+        f"bad argument #{arg} to '{func}' "
+        f"(string expected, got {got_name(value, arg)})"
+    )
+
+
+def number_text(value: Any) -> str:
+    """A number as lua_tostring writes it (%d, or %.14g for a float)."""
+    if isinstance(value, float):
+        if value != value:
+            return "nan" if str(value) == "nan" else "-nan"
+        if value in (float("inf"), float("-inf")):
+            return "inf" if value > 0 else "-inf"
+        text = "%.14g" % value
+        if text.lstrip("-").isdigit():
+            text += ".0"
+        return text
+    return str(value)
+
+
+def check_callback(value: Any, message: str = "expected function or nil") -> None:
+    """A callback setter's argument check: a function registers, an explicit
+    nil clears, and anything else (including no argument at all, which
+    lua_isnil does not match) is an error."""
+    if value is None:
+        if _nargs >= 1:
+            return
+    elif lua_typename(value) == "function":
+        return
+    raise TypeError(message)

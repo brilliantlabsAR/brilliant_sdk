@@ -7,7 +7,8 @@ import time
 
 
 def test_stub_error_is_a_lua_string(emulator):
-    """luaL_error from a C function: a plain string with no position."""
+    """luaL_error from a C function: a string, with the position of the
+    calling Lua code when there is one."""
     emulator.connect()
     assert emulator.execute_lua(
         "local ok, e = pcall(frame.display.set_font, 99, 8, 1) "

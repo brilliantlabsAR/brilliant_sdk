@@ -30,11 +30,24 @@ _TAP_CONFIG_RANGES: dict[str, tuple[int, int]] = {
     "quiet_after_gesture": (0, 15),
 }
 
+# The order the firmware applies them in
+_TAP_CONFIG_KEYS = (
+    "threshold", "max_peaks", "gesture_duration", "wait_for_timeout",
+    "peak_duration", "shock_duration", "quiet_between_taps",
+    "quiet_after_gesture",
+)
+
 _TAP_MODES = ("sensitive", "normal", "robust")
 _TAP_AXES = ("x", "y", "z")
 
 
+from halo_emulator.stubs import _lua
 from halo_emulator.stubs.system import call_protected
+
+# Accelerometer rates and ranges the driver accepts (bma580_driver.c)
+_ACCEL_RATES = (1, 3, 6, 12, 25, 50, 100, 200, 400, 800, 1600)
+_ACCEL_SCALES = (2, 4, 8, 16)
+
 
 class ImuStub:
     def __init__(self, runtime: Any) -> None:
@@ -52,49 +65,61 @@ class ImuStub:
 
     # ---- called from Lua ----
 
-    def tap_callback(self, func: Callable | None) -> None:
+    def tap_callback(self, func: Callable | None = None) -> None:
+        _lua.check_callback(func)
         self._tap_cb = func
 
+    def _check_option(self, value: Any, options: tuple[str, ...]) -> str:
+        """luaL_checkoption(L, -1, NULL, options)."""
+        if _lua.is_number(value):
+            value = _lua.number_text(value)
+        if isinstance(value, bytes):
+            value = value.decode("latin-1")
+        if not isinstance(value, str):
+            raise TypeError(
+                "bad argument #-1 to 'tap_config' "
+                f"(string expected, got {_lua.lua_typename(value)})"
+            )
+        if value not in options:
+            raise ValueError(
+                f"bad argument #-1 to 'tap_config' (invalid option '{value}')"
+            )
+        return value
+
     def tap_config(self, options: Any = None) -> Any:
-        """Get or update the tap-detector tuning (firmware tap_config())."""
-        if options is not None:
-            for key in _TAP_CONFIG_RANGES:
-                try:
-                    val = getattr(options, key)
-                except AttributeError:
-                    val = None
-                if val is not None:
-                    lo, hi = _TAP_CONFIG_RANGES[key]
-                    val = int(val)
-                    if not lo <= val <= hi:
-                        raise ValueError(f"{key} must be between {lo} and {hi}")
-                    self._tap_config[key] = val
-            try:
-                wft = options.wait_for_timeout
-            except AttributeError:
-                wft = None
-            if wft is not None:
-                self._tap_config["wait_for_timeout"] = bool(wft)
-            try:
-                mode = options.mode
-            except AttributeError:
-                mode = None
-            if mode is not None:
-                if str(mode) not in _TAP_MODES:
-                    raise ValueError("mode must be 'sensitive', 'normal' or 'robust'")
-                self._tap_config["mode"] = str(mode)
-            try:
-                axis = options.axis
-            except AttributeError:
-                axis = None
-            if axis is not None:
-                if str(axis) not in _TAP_AXES:
-                    raise ValueError("axis must be 'x', 'y' or 'z'")
-                self._tap_config["axis"] = str(axis)
-        t = self._runtime.table()
-        for key, val in self._tap_config.items():
-            t[key] = val
-        return t
+        """Get or update the tap-detector tuning (firmware tap_config()).
+
+        With a table it applies the fields and returns nothing; a field that
+        fails leaves the ones before it applied, as on the device.
+        """
+        if options is None:
+            t = self._runtime.table()
+            for key, val in self._tap_config.items():
+                t[key] = val
+            return t
+        if not _lua.is_table(options):
+            raise TypeError("expected table or nil")
+        mode = options["mode"]
+        if mode is not None:
+            self._tap_config["mode"] = self._check_option(mode, _TAP_MODES)
+        axis = options["axis"]
+        if axis is not None:
+            self._tap_config["axis"] = self._check_option(axis, _TAP_AXES)
+        for key in _TAP_CONFIG_KEYS:
+            val = options[key]
+            if val is None:
+                continue
+            if key == "wait_for_timeout":
+                self._tap_config[key] = _lua.truthy(val)
+                continue
+            if _lua.lua_typename(_lua._str_to_number(val)) != "number":
+                raise TypeError(f"{key} must be a number")
+            val = _lua.opt_integer(val, 0)
+            lo, hi = _TAP_CONFIG_RANGES[key]
+            if not lo <= val <= hi:
+                raise ValueError(f"failed to set {key}: -22")
+            self._tap_config[key] = val
+        return None
 
     def direction(self) -> Any:
         t = self._runtime.table()
@@ -107,20 +132,35 @@ class ImuStub:
 
     def raw(self) -> Any:
         compass = self._runtime.table()
-        compass.x = self._compass["x"]
-        compass.y = self._compass["y"]
-        compass.z = self._compass["z"]
+        compass.x = float(self._compass["x"])
+        compass.y = float(self._compass["y"])
+        compass.z = float(self._compass["z"])
         accel = self._runtime.table()
-        accel.x = self._accel["x"]
-        accel.y = self._accel["y"]
-        accel.z = self._accel["z"]
+        accel.x = float(self._accel["x"])
+        accel.y = float(self._accel["y"])
+        accel.z = float(self._accel["z"])
         t = self._runtime.table()
         t.compass = compass
         t.accelerometer = accel
         return t
 
     def config(self, options: Any = None) -> None:
-        pass  # No-op in emulator
+        """Validated as the driver does; the emulator has no sample rate."""
+        if not _lua.is_table(options):
+            raise TypeError("expected table argument")
+        accel = options["accelerometer"]
+        if _lua.is_table(accel):
+            for key, label, valid in (
+                ("sampling_frequency", "sampling frequency", _ACCEL_RATES),
+                ("full_scale", "full scale", _ACCEL_SCALES),
+            ):
+                val = accel[key]
+                if _lua.lua_typename(_lua._str_to_number(val)) != "number":
+                    continue
+                if _lua.opt_integer(val, 0) not in valid:
+                    raise ValueError(
+                        f"failed to set accelerometer {label}: -22"
+                    )
 
     # ---- called from event dispatch (Lua thread) ----
 

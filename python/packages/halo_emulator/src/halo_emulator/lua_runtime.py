@@ -10,11 +10,12 @@ import lupa.lua54 as lupa
 
 from halo_emulator.display import DisplayBuffer
 from halo_emulator.event_queue import EventQueue
+from halo_emulator.stubs import _lua
 from halo_emulator.stubs.bluetooth import BluetoothStub
 from halo_emulator.stubs.ancs import AncsStub
 from halo_emulator.stubs.button import ButtonStub
 from halo_emulator.stubs.camera import CameraStub
-from halo_emulator.stubs.compression import CompressionStub
+from halo_emulator.stubs.compression import CompressionStub, RawLuaError
 from halo_emulator.stubs.file_stubs import FileStub
 from halo_emulator.stubs.imu import ImuStub
 from halo_emulator.stubs.microphone import MicrophoneStub
@@ -33,11 +34,12 @@ from halo_emulator.stubs.time_stubs import TimeStub
 _GUARD_LUA = """
 return function(guard)
     return function(...)
-        local r = table.pack(guard(...))
+        local r = table.pack(guard(select('#', ...), ...))
         if r[1] then
             return table.unpack(r, 2, r.n)
         end
-        error(r[2], 0)
+        -- r[3]: an error value to raise untouched (lua_error)
+        error(r[2], r[3] and 0 or 2)
     end
 end
 """
@@ -69,9 +71,12 @@ def _make_guard(fn: Callable, system: SystemStub) -> Callable:
     """
     max_args = _max_positional(fn)
 
-    def guard(*args: Any) -> tuple:
+    def guard(nargs: int, *args: Any) -> tuple:
         if system._interrupt is not None:
             raise system._interrupt
+        # Lua passes its argument count, since a trailing nil and a missing
+        # argument both arrive here as None (see _lua.nargs)
+        _lua.set_nargs(nargs)
         if max_args is not None and len(args) > max_args:
             args = args[:max_args]
         try:
@@ -79,6 +84,8 @@ def _make_guard(fn: Callable, system: SystemStub) -> Callable:
         except (EmulatorStopException, EmulatorRestartException) as exc:
             system._interrupt = exc
             raise
+        except RawLuaError as exc:
+            return (False, exc.value, True)
         except Exception as exc:
             return (False, str(exc))
         if isinstance(result, tuple):
@@ -132,6 +139,12 @@ def build_lua_runtime(
     camera._runtime = rt
     file_stub._runtime = rt
     bluetooth._runtime = rt
+    compression._runtime = rt
+    # The speaker has one owner at a time, and LE Audio can hold either end
+    sound._speaker = speaker
+    speaker._sound = sound
+    speaker._bluetooth = bluetooth
+    microphone._bluetooth = bluetooth
 
     g = rt.globals()
 
@@ -140,11 +153,10 @@ def build_lua_runtime(
     frame = rt.table()
 
     # ---- constants ----
-    frame.HARDWARE_VERSION = "EMULATOR"
+    frame.HARDWARE_VERSION = "halo"  # the firmware's board name
     # Firmware version whose behavior this emulator mirrors
     frame.FIRMWARE_VERSION = "0.8.12-emulator"
     frame.GIT_TAG = "emulator"
-    frame.SE_REVISION = "0.0.0"
 
     # ---- system ----
     # (frame.on_wakeup was removed in firmware 0.8.8: standby() resumes in
@@ -337,25 +349,25 @@ require = function(modname)
     if type(modname) == 'number' then modname = tostring(modname) end
     if type(modname) ~= 'string' then
         error("bad argument #1 to 'require' (string expected, got "
-              .. (modname == nil and 'no value' or type(modname)) .. ")", 0)
+              .. (modname == nil and 'no value' or type(modname)) .. ")", 2)
     end
     local filename = modname .. '.lua'
     if #filename + 5 >= 256 then
-        error('module name too long', 0)
+        error('module name too long', 2)
     end
     local src = _read_module(filename)
     if not src then
-        error('cannot open file: ' .. filename, 0)
+        error('cannot open file: ' .. filename, 2)
     end
     local chunk, err = load(src, filename, 't')
     if not chunk then
-        error("error loading module '" .. modname .. "': " .. tostring(err), 0)
+        error("error loading module '" .. modname .. "': " .. tostring(err), 2)
     end
     local ok, result = pcall(chunk)
     if not ok then
         _reraise_interrupt()
         error("error executing module '" .. modname .. "': "
-              .. tostring(result), 0)
+              .. tostring(result), 2)
     end
     return result
 end

@@ -135,6 +135,8 @@ emu.set_battery_charging(True)                     # frame.battery_charging() �
 emu.set_imu_direction(pitch=15.0, roll=-5.0)       # frame.imu.direction() (heading is always 0.0)
 emu.set_imu_raw(compass=(10, 20, 30), accel=(0, 0, 1000))  # frame.imu.raw()
 emu.set_wakeup_source('button')                    # frame.wakeup_source() → 'button'
+emu.set_bluetooth_connected(False)                 # frame.bluetooth.is_connected() → false; send() raises
+emu.set_le_audio_active(speaker=True, mic=True)    # a phone holds the speaker / microphone
 emu.set_camera_image('scene.jpg')                  # picture frame.camera.capture() takes
 emu.inject_camera_capture_error('dequeue', -11)    # next capture fails in image_ready()
 ```
@@ -253,6 +255,12 @@ script carries on, as the firmware runs callbacks under `pcall`. Every
 callback is dropped when the Lua VM restarts (`frame.light_sleep()` wake, or
 a new `start()`/`connect()`), so the script must register them again.
 
+An error raised by a `frame.*` function is a string that starts with the
+position of the Lua code that called it (`[string "..."]:3: not connected`),
+as on the device; match on the message, not the whole string. Functions tell
+a missing argument from `nil` as firmware does: `frame.button.single(nil)`
+clears the callback and `frame.button.single()` is an error.
+
 `pcall` cannot swallow a shutdown or restart: after `pcall(frame.reboot)` or
 `pcall(frame.light_sleep, 5)` the next `frame.*` call unwinds the script.
 
@@ -276,10 +284,17 @@ use seen by a `frame.memory()` call. The emulator does not enforce the limit:
 an allocation that would fail on the device with "not enough memory" succeeds
 here, so check `largest` rather than relying on an error.
 
-Constants: `HARDWARE_VERSION` (`"EMULATOR"`), `FIRMWARE_VERSION` (`"0.8.12-emulator"`), `GIT_TAG`, `SE_REVISION`
+`stay_awake()` is false on every VM start, and `battery_level()` and
+`battery_voltage()` return floats (`85.0`), as on the device.
+
+Constants: `HARDWARE_VERSION` (`"halo"`, the device's value), `FIRMWARE_VERSION` (`"0.8.12-emulator"`), `GIT_TAG` (`"emulator"`). To tell the emulator from a device, test `frame.GIT_TAG == "emulator"`.
 
 ### Time — `frame.time.*`
 `utc`, `zone`, `date`
+
+Until the app sets the clock with `utc(timestamp)`, `utc()` is the time since
+the emulator was created (so `date()` is in 1970), as a device reports uptime
+until it is given the time.
 
 ### File — `frame.file.*`
 `open`, `remove`, `remove_all`, `rename`, `listdir`, `mkdir`
