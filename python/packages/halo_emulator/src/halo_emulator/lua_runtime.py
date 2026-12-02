@@ -46,6 +46,8 @@ def build_lua_runtime(
     time_stub._runtime = rt
     display._runtime = rt
     microphone._runtime = rt
+    system._runtime = rt
+    system._microphone = microphone
 
     g = rt.globals()
 
@@ -75,6 +77,7 @@ def build_lua_runtime(
     frame.charge = system.charge
     frame.wakeup_source = system.wakeup_source
     frame.get_eui = system.get_eui
+    frame.memory = system.memory
     frame.get_se_revision = system.get_se_revision
 
     # frame.yield is a Lua keyword — must be set via execute() after registering frame

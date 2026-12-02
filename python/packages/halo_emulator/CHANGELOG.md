@@ -1,3 +1,14 @@
+## 2.4.0
+
+### Added
+
+* `frame.memory()`, added in Halo firmware 0.8.34: returns `total`, `free`,
+  `largest`, `peak` and `lua` in bytes, plus `regions.internal` and
+  `regions.itcm`. `lua` is the real size of the emulator's Lua VM; the heap
+  figures model the device's two heaps around it, with baselines measured on a
+  Halo Dev Kit, and drop while `frame.microphone` is running. The emulator
+  does not enforce the limit
+
 ## 2.3.0
 
 ### Added

@@ -234,13 +234,24 @@ uv run python packages/brilliant_ble/tests/test_display.py
 ## Supported `frame.*` API
 
 ### System
-`sleep`, `light_sleep`, `standby`, `yield`, `stay_awake`, `reboot`, `battery_level`, `battery_voltage`, `battery_charging`, `wakeup_source`, `get_eui`
+`sleep`, `light_sleep`, `standby`, `yield`, `stay_awake`, `reboot`, `battery_level`, `battery_voltage`, `battery_charging`, `wakeup_source`, `get_eui`, `memory`
 
 Sleep semantics follow firmware 0.8.8: `standby([s])` resumes in place after a
 timeout or injected wake event; `light_sleep([s])` restarts the Lua VM and runs
 the entry script from the top on wake (check `frame.wakeup_source()` there);
 `sleep()` with no argument deep-sleeps and stops the emulator.
 `frame.on_wakeup()` was removed in firmware 0.8.8 and is not provided.
+
+`memory()` (firmware 0.8.34 and later) returns the device's table: `total`,
+`free`, `largest`, `peak` and `lua` in bytes, plus `regions.internal` and
+`regions.itcm` with the first four each. `lua` is the real size of the
+emulator's Lua VM (`collectgarbage("count") * 1024`); the rest models the
+Halo's two heaps around it (352,256 + 458,752 bytes), with idle and
+microphone-running figures measured on a Halo Dev Kit, so `free` and `largest`
+move as they would on the device when the app allocates. `peak` is the highest
+use seen by a `frame.memory()` call. The emulator does not enforce the limit:
+an allocation that would fail on the device with "not enough memory" succeeds
+here, so check `largest` rather than relying on an error.
 
 Constants: `HARDWARE_VERSION` (`"EMULATOR"`), `FIRMWARE_VERSION` (`"0.8.12-emulator"`), `GIT_TAG`, `SE_REVISION`
 

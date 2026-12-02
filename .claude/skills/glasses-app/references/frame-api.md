@@ -16,6 +16,13 @@ place), `frame.light_sleep([s])` (Halo: VM restarts on wake — check
 `frame.wakeup_source()` at script top), `frame.stay_awake(bool)`,
 `frame.reboot()`, `frame.yield()`.
 
+Memory (Halo, firmware 0.8.34+; feature-detect with `if frame.memory then`):
+`frame.memory()` → table in bytes: `total`, `free`, `largest` (biggest single
+allocation that would succeed now — usually well below `free`, as the heap is
+two regions), `peak`, `lua` (VM size), and `regions.internal` / `regions.itcm`
+with `total`/`free`/`largest`/`peak` each. Call `collectgarbage()` first;
+about 0.5 ms a call, so not every frame.
+
 ## Display — `frame.display.*`
 
 Frame: 640×400, **buffered** — nothing appears until `frame.display.show()`.

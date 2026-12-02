@@ -17,6 +17,27 @@ class EmulatorRestartException(Exception):
     VM and runs main.lua from the top, so the emulator restarts the script."""
 
 
+# frame.memory() model. Region sizes are the Halo's two heaps; the baseline
+# figures were measured on a Halo Dev Kit at idle and with the microphone
+# running. The emulator's own Lua VM is unbounded, so these numbers are a
+# model of the device, not a limit the emulator enforces.
+_MEM_INTERNAL_TOTAL = 352_256
+_MEM_ITCM_TOTAL = 458_752
+# Held by firmware (not Lua) at idle. The internal figure is set so that an
+# idle emulator reports about the free memory an idle device does (764,800)
+_MEM_INTERNAL_FIRMWARE = 4_096
+_MEM_ITCM_FIRMWARE = 112
+# Extra held by firmware while the microphone is running
+_MEM_INTERNAL_MIC = 25_888
+_MEM_ITCM_MIC = 65_544
+# The internal heap is fragmented: its largest free block is about this
+# fraction of its free bytes (273,600 of 306,160 at idle). ITCM is not.
+_MEM_INTERNAL_LARGEST_NUM = 273_600
+_MEM_INTERNAL_LARGEST_DEN = 306_160
+# Never report a full heap: firmware would have raised "not enough memory"
+_MEM_MIN_FREE = 1_024
+
+
 # Event type -> frame.wakeup_source() value
 _WAKE_SOURCES = {
     "ble": "ble",
@@ -43,6 +64,11 @@ class SystemStub:
         self._wakeup_src: str = "timeout"
         self._eui: str = "EMUEMU00EMUEMU00"
         self._stay_awake_flag: bool = True
+        self._runtime: Any = None  # lupa runtime, set by build_lua_runtime
+        self._microphone: Any = None  # MicrophoneStub, set by build_lua_runtime
+        self._gc_count: Callable[[], float] | None = None
+        # High-water marks for frame.memory(): internal, itcm, combined
+        self._mem_peak: list[int] = [0, 0, 0]
 
     # Polling loop shared by sleep / yield — dispatches injected events
     def _poll(self, seconds: float) -> None:
@@ -132,6 +158,67 @@ class SystemStub:
 
     def get_eui(self) -> str:
         return self._eui
+
+    def memory(self) -> Any:
+        """frame.memory() (firmware 0.8.34): heap statistics in bytes.
+
+        `lua` is the real size of the emulator's Lua VM. The rest models the
+        Halo's two heaps around it: Lua fills the internal heap first, then
+        ITCM, and a running microphone holds what it does on the device.
+        `peak` is the highest use seen by any frame.memory() call.
+        """
+        rt = self._runtime
+        if self._gc_count is None:
+            self._gc_count = rt.eval(
+                "function() return collectgarbage('count') end"
+            )
+        lua_bytes = int(self._gc_count() * 1024)
+
+        fw_internal = _MEM_INTERNAL_FIRMWARE
+        fw_itcm = _MEM_ITCM_FIRMWARE
+        if self._microphone is not None and self._microphone._streaming:
+            fw_internal += _MEM_INTERNAL_MIC
+            fw_itcm += _MEM_ITCM_MIC
+
+        lua_internal = min(
+            lua_bytes, _MEM_INTERNAL_TOTAL - _MEM_MIN_FREE - fw_internal
+        )
+        lua_itcm = min(
+            lua_bytes - lua_internal, _MEM_ITCM_TOTAL - _MEM_MIN_FREE - fw_itcm
+        )
+        used = (fw_internal + lua_internal, fw_itcm + lua_itcm)
+        free = (_MEM_INTERNAL_TOTAL - used[0], _MEM_ITCM_TOTAL - used[1])
+        largest = (
+            free[0] * _MEM_INTERNAL_LARGEST_NUM // _MEM_INTERNAL_LARGEST_DEN,
+            free[1],
+        )
+        peak = self._mem_peak
+        peak[0] = max(peak[0], used[0])
+        peak[1] = max(peak[1], used[1])
+        peak[2] = max(peak[2], used[0] + used[1])
+
+        def stats(total: int, free_: int, largest_: int, peak_: int) -> Any:
+            t = rt.table()
+            t["total"] = total
+            t["free"] = free_
+            t["largest"] = largest_
+            t["peak"] = peak_
+            return t
+
+        result = stats(
+            _MEM_INTERNAL_TOTAL + _MEM_ITCM_TOTAL,
+            free[0] + free[1],
+            max(largest),
+            peak[2],
+        )
+        result["lua"] = lua_bytes
+        regions = rt.table()
+        regions["internal"] = stats(
+            _MEM_INTERNAL_TOTAL, free[0], largest[0], peak[0]
+        )
+        regions["itcm"] = stats(_MEM_ITCM_TOTAL, free[1], largest[1], peak[1])
+        result["regions"] = regions
+        return result
 
     def get_se_revision(self) -> str:
         return "0.0.0"
