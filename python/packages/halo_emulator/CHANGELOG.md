@@ -57,13 +57,16 @@
 * An error from a `frame.*` function or `require()` now starts with the
   position of the calling Lua code (`[string "..."]:3: not connected`), as
   `luaL_error` gives it on the device. It had no position. Code that compares
-  the whole error string must match on the message
+  the whole error string must match on the message. One difference remains:
+  after `return frame.f(...)` (a tail call) the emulator adds no position,
+  where the device reports that line
 * `frame.HARDWARE_VERSION` is `"halo"`, the device's value (was
   `"EMULATOR"`); `frame.SE_REVISION` is gone, as firmware only has
   `frame.get_se_revision()`. `frame.GIT_TAG == "emulator"` still identifies
   the emulator
 * `frame.time.utc()` reads time since the emulator was created until the app
-  sets the clock, as a device reads uptime. It read the host's clock
+  sets the clock, as a device reads uptime. It read the host's clock, so
+  `frame.time.date()` is now in 1970 until `utc(timestamp)` is called
 * `frame.stay_awake()` starts false on every VM start (was true and kept),
   takes only a boolean, and rejects a second argument
 * `frame.battery_level()`, `frame.battery_voltage()` and the values of
@@ -81,10 +84,14 @@
   strings or numbers (`send(nil)` sent the text "None")
 * A VM start stops `frame.speaker` and `frame.microphone`, clears
   `microphone.voice()`, puts `bluetooth.receive_buffer_size()` back to 4096
-  and discards Bluetooth data that had not been delivered
-* The speaker has one owner: `frame.sound.play()` / `play_async()` return
-  `nil, "speaker is busy", -16` while a `frame.speaker` stream or another
-  sound is playing, and `frame.speaker.start{}` fails while a sound plays
+  and discards Bluetooth data, button presses and taps that had not been
+  delivered. Events injected before `start()` or `connect()` are therefore
+  lost: inject them after the script has started
+* The speaker has one owner: `frame.sound.play()` and `play_async()` return
+  `nil, "speaker is busy", -16` while another sound is playing, `play()` also
+  while a `frame.speaker` stream is running (`play_async()` returns true and
+  plays nothing, as on the device), and `frame.speaker.start{}` fails while a
+  sound plays
 
 ### Fixed
 
@@ -178,6 +185,13 @@
 * `frame.microphone.read()` is byte-accurate in LC3 mode (it dropped an odd
   last byte), and the capture buffer holds 64 KiB, discarding the oldest data
 * `frame.ship_mode()` raises "cannot enter ship mode while charging"
+* A string argument is read as a number by Lua's rules (`"0x10"` is 16,
+  `"inf"` and `"1_000"` are not numbers)
+* `frame.display.brightness(nil)` and `power_save(nil)` are errors, and a
+  bad-argument message says "got nil" for an explicit `nil` and "got no
+  value" for a missing argument
+* A `stop()` after the script had ended no longer stops the next `start()`
+  at its first `frame.sleep()`
 
 ## 2.3.0
 

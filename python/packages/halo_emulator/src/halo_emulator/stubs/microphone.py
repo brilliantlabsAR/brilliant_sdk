@@ -87,6 +87,7 @@ class MicrophoneStub:
         self._aec: bool = False
         self._voice: bool = False
         self._use_lc3: bool = False
+        self._taken_over: bool = False
         self._bluetooth: Any = None  # BluetoothStub, set by build_lua_runtime
         self._buffer = bytearray()
         self._buffer_lock = threading.Lock()
@@ -97,6 +98,7 @@ class MicrophoneStub:
         self._aad_cb = None
         self._streaming = False
         self._voice = False
+        self._taken_over = False
         with self._buffer_lock:
             self._buffer.clear()
 
@@ -115,8 +117,6 @@ class MicrophoneStub:
 
         # Any encoder other than "lc3" is PCM
         use_lc3 = cfg["encoder"] in ("lc3", b"lc3")
-        if self._bluetooth is not None and self._bluetooth._le_mic_active:
-            raise RuntimeError("Microphone in use by LE Audio")
 
         sample_rate = opt_integer(cfg["sample_rate"], 8000)
         if sample_rate not in (8000, 16000):
@@ -152,12 +152,22 @@ class MicrophoneStub:
             if bitrate % 8000 != 0 or bitrate > 96000:
                 raise ValueError("Bitrate must be multiple of 8000 and <= 96000")
 
+        # Everything is checked before the driver is asked for the mic
+        if self._bluetooth is not None and self._bluetooth._le_mic_active:
+            raise RuntimeError(
+                "Failed to initialize microphone (may be occupied by LE Audio)"
+            )
+
         self._gain = gain
         self._use_lc3 = use_lc3
         self._streaming = True
 
     def read(self, byte_count: Any = None) -> str | None:
         n = check_integer(byte_count, 1, "read")
+        if self._taken_over:
+            # Reported once, by the first read after a phone took the mic
+            self._taken_over = False
+            raise RuntimeError("Microphone taken over by LE Audio")
         if n == 0 or n % 2 != 0:
             raise ValueError("Bytes must be positive and even")
         # The count is unsigned on firmware, so a negative one is huge
@@ -325,7 +335,12 @@ class MicrophoneStub:
     def inject_data(self, data: bytes) -> None:
         """Queue capture bytes for the Lua script to read()."""
         with self._buffer_lock:
-            self._buffer.extend(data)
-            # The device's ring holds 64 KiB and discards the oldest data
-            if len(self._buffer) > _RING_BYTES:
-                del self._buffer[: len(self._buffer) - _RING_BYTES]
+            # The device's ring holds 64 KiB. When a chunk does not fit,
+            # the oldest data is discarded a whole chunk at a time
+            space = _RING_BYTES - len(self._buffer)
+            if data and len(data) > space:
+                short = len(data) - space
+                discard = -(-short // len(data)) * len(data)
+                del self._buffer[:discard]
+                space = _RING_BYTES - len(self._buffer)
+            self._buffer.extend(data[:space])

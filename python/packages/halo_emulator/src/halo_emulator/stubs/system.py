@@ -147,7 +147,7 @@ class SystemStub:
         seconds = _lua.check_number(seconds, 1, func)
         if seconds < 0:
             raise ValueError("timeout must be non-negative")
-        return float(seconds) if int(seconds * 1000) > 0 else None
+        return float(seconds) if seconds * 1000 >= 1 else None
 
     def sleep(self, seconds: Any = None) -> None:
         """frame.sleep(s). With no argument (or 0) the firmware deep-sleeps

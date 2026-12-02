@@ -1,6 +1,8 @@
 """Helpers for reading Lua arguments the way the firmware's C code does."""
 from __future__ import annotations
 
+import re
+import threading
 from typing import Any
 
 import lupa.lua54 as lupa
@@ -51,20 +53,39 @@ def truthy(value: Any) -> bool:
     return value is not None and value is not False
 
 
+_DEC_INT = re.compile(r"[+-]?\d+\Z")
+_HEX_INT = re.compile(r"([+-]?)0[xX]([0-9a-fA-F]+)\Z")
+_DEC_FLOAT = re.compile(r"[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?\Z")
+_HEX_FLOAT = re.compile(
+    r"[+-]?0[xX]([0-9a-fA-F]+\.?[0-9a-fA-F]*|\.[0-9a-fA-F]+)([pP][+-]?\d+)?\Z"
+)
+
+
 def _str_to_number(value: Any) -> Any:
-    """A string that reads as a number, as lua_isnumber accepts it."""
+    """A string that reads as a number by Lua's rules (lua_stringtonumber),
+    converted; anything else is returned as it is. Python's own parsing
+    would also take "inf", "1_000" and "0b11", and miss "0x1p4"."""
     if isinstance(value, bytes):
         value = value.decode("latin-1")
-    if isinstance(value, str):
-        text = value.strip()
-        try:
-            return int(text, 0)
-        except ValueError:
-            pass
-        try:
+    if not isinstance(value, str):
+        return value
+    text = value.strip(" \f\n\r\t\v")
+    if _DEC_INT.match(text):
+        number = int(text)
+        return number if -(2 ** 63) <= number < 2 ** 63 else float(number)
+    m = _HEX_INT.match(text)
+    if m:
+        number = int(m.group(2), 16) & (2 ** 64 - 1)  # wraps, as in Lua
+        if m.group(1) == "-":
+            number = -number & (2 ** 64 - 1)
+        return number - 2 ** 64 if number >= 2 ** 63 else number
+    try:
+        if _DEC_FLOAT.match(text):
             return float(text)
-        except ValueError:
-            pass
+        if _HEX_FLOAT.match(text):
+            return float.fromhex(text)
+    except (ValueError, OverflowError):
+        pass
     return value
 
 
@@ -90,11 +111,7 @@ def check_integer(value: Any, arg: int, func: str) -> int:
 def opt_integer(value: Any, default: int) -> int:
     """`lua_isnumber(v) ? lua_tointeger(v) : default`: a number, or a string
     that reads as one, is converted; anything else is ignored."""
-    if isinstance(value, (str, bytes)):
-        try:
-            value = float(value)
-        except ValueError:
-            return default
+    value = _str_to_number(value)
     if not is_number(value):
         return default
     return to_integer(value)
@@ -102,13 +119,13 @@ def opt_integer(value: Any, default: int) -> int:
 
 # How many arguments Lua passed to the stub that is running. The guard in
 # lua_runtime sets it before each call. Read it at the top of a stub, before
-# anything that can run a Lua callback (which would overwrite it).
-_nargs = 0
+# anything that can run a Lua callback (which would overwrite it). Kept per
+# thread: each emulator runs its Lua on a thread of its own.
+_call = threading.local()
 
 
 def set_nargs(n: int) -> None:
-    global _nargs
-    _nargs = n
+    _call.nargs = n
 
 
 def nargs() -> int:
@@ -117,13 +134,13 @@ def nargs() -> int:
     Lets a stub tell `f()` from `f(nil)`, which firmware does with
     lua_isnil / lua_isnone and the luaL_check* functions.
     """
-    return _nargs
+    return getattr(_call, "nargs", 0)
 
 
 def got_name(value: Any, arg: int) -> str:
     """The type name luaL_typeerror reports: "no value" for an argument
     that was not passed, "nil" for one passed as nil."""
-    if value is None and arg > _nargs:
+    if value is None and arg > nargs():
         return "no value"
     return lua_typename(value)
 
@@ -170,7 +187,7 @@ def check_callback(value: Any, message: str = "expected function or nil") -> Non
     nil clears, and anything else (including no argument at all, which
     lua_isnil does not match) is an error."""
     if value is None:
-        if _nargs >= 1:
+        if nargs() >= 1:
             return
     elif lua_typename(value) == "function":
         return

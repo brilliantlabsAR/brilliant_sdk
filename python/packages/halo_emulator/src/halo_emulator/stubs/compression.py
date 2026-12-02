@@ -41,7 +41,7 @@ class CompressionStub:
 
     @staticmethod
     def _header_size(raw: bytes) -> int:
-        if len(raw) < 7:
+        if len(raw) < 5:
             return -20
         magic = struct.unpack_from("<I", raw)[0]
         if magic & 0xFFFFFFF0 == _LZ4F_MAGIC_SKIPPABLE:
@@ -73,7 +73,7 @@ class CompressionStub:
             raise ValueError(f"decompression failed: {pos}")
         if self._pcall is None:
             self._pcall = self._runtime.eval(
-                "function(f, d) return pcall(f, d) end"
+                "function(f, d) local ok, e = pcall(f, d) return ok, e end"
             )
         while pos + 4 <= len(raw):
             size = struct.unpack_from("<I", raw, pos)[0]
@@ -87,11 +87,11 @@ class CompressionStub:
                     raw[pos + 4: pos + 4 + size], uncompressed_size=block_size
                 )
             except lz4.block.LZ4BlockError:
-                out = b""
-            if not out:
                 # LZ4_decompress_safe's code is a position in the block,
                 # which the host library does not report
-                raise ValueError("decompression failed: -1")
+                raise ValueError("decompression failed: -1") from None
+            if not out:
+                return  # a block of no bytes ends the decode, without error
             result = self._pcall(self._process_fn, out.decode("latin-1"))
             ok, err = result if isinstance(result, tuple) else (result, None)
             if not ok:

@@ -31,6 +31,55 @@ def test_error_carries_the_callers_position(lua):
     )
 
 
+def test_error_position_is_the_calling_line(lua):
+    assert lua(
+        "local function f()\n"
+        "  local x = 1\n"
+        "  frame.time.utc(-1)\n"
+        "end\n"
+        "local ok, e = pcall(f) return e"
+    ).endswith(":3: timestamp must be non-negative")
+    # After a tail call the calling line is gone: no position, not a wrong one
+    assert lua(
+        "local function f()\n"
+        "  return frame.time.utc(-1)\n"
+        "end\n"
+        "local ok, e = pcall(f) return e"
+    ) == "timestamp must be non-negative"
+    assert lua(
+        "local function f()\n\n"
+        "  local m = require('nope')\n"
+        "end\n"
+        "local ok, e = pcall(f) return e"
+    ).endswith(":3: cannot open file: nope.lua")
+
+
+def test_numeric_strings_follow_lua(lua):
+    assert err(lua, "frame.time.utc('inf')") == (
+        "bad argument #1 to 'utc' (number expected, got string)"
+    )
+    assert err(lua, "frame.time.utc('1_000')") == (
+        "bad argument #1 to 'utc' (number expected, got string)"
+    )
+    assert lua("return frame.time.utc('0x10')") == 16
+    assert lua("return frame.time.utc(' 0x1p4 ')") == 16
+    lua("frame.imu.tap_config({threshold='0x10'})")
+    assert lua("return frame.imu.tap_config().threshold") == 16
+
+
+def test_events_before_a_vm_start_are_flushed(emulator, tmp_path):
+    (tmp_path / "main.lua").write_text(
+        "frame.bluetooth.receive_callback(function(d) frame.bluetooth.send(d) end)\n"
+        "frame.button.single(function() frame.bluetooth.send('btn') end)\n"
+        "frame.sleep(0.2) frame.bluetooth.send('done')"
+    )
+    emulator.inject_bluetooth_data(b"early")
+    emulator.inject_button_single()
+    emulator.start()
+    emulator.wait(timeout=3.0)
+    assert emulator.get_bluetooth_sent() == [b"done"]
+
+
 def test_constants(lua):
     assert lua("return frame.HARDWARE_VERSION") == "halo"
     assert lua("return frame.SE_REVISION") is None
@@ -168,6 +217,27 @@ def test_time(lua):
         "time zone must be in format '+HH:MM' or '-HH:MM'"
     )
     assert lua("return frame.time.date(1e18).year") > 9000
+    lua("frame.time.zone('+00:00')")
+    assert lua("return frame.time.date(0/0).year") == 1970
+    assert err(lua, "frame.time.zone('+-5:00')") == (
+        "hour must be between -12 and +14"
+    )
+
+
+def test_review_leftovers(lua):
+    assert err(lua, "frame.imu.config({magnetometer={full_scale=8}})") == (
+        "failed to set magnetometer full scale: -134"
+    )
+    assert err(lua, "frame.display.brightness(nil)") == (
+        "bad argument #1 to 'brightness' (number expected, got nil)"
+    )
+    assert err(lua, "frame.display.power_save(nil)") == "argument must be boolean"
+    assert err(lua, "frame.file.open(nil)") == (
+        "bad argument #1 to 'open' (string expected, got nil)"
+    )
+    assert err(lua, "frame.file.open()") == (
+        "bad argument #1 to 'open' (string expected, got no value)"
+    )
 
 
 # ------------------------------------------------------------------ compression
@@ -202,7 +272,9 @@ def test_decompress_arguments(lua):
     assert err(lua, f"frame.compression.decompress({data}, 64)") == (
         "no process_function registered"
     )
-    lua("frame.compression.process_function(function() end)")
+    # Whatever the process function returns is discarded
+    lua("frame.compression.process_function(function(d) return 1, 2, 3 end)")
+    lua(f"frame.compression.decompress({data}, 64)")
     assert err(lua, f"frame.compression.decompress({data}, 0)") == (
         "block_size must be greater than 0"
     )
@@ -214,6 +286,9 @@ def test_decompress_arguments(lua):
     )
     assert err(lua, "frame.compression.decompress('abc', 64)") == (
         "decompression failed: -20"
+    )
+    assert err(lua, "frame.compression.decompress('abcdef', 64)") == (
+        "decompression failed: -21"
     )
     assert err(lua, "frame.compression.decompress('abcdefgh', 64)") == (
         "decompression failed: -21"
@@ -265,11 +340,26 @@ def test_bluetooth_settings(lua, emulator):
     ) == 4096
 
 
+def test_le_audio_takes_over_a_running_microphone(lua, emulator):
+    lua("frame.microphone.start{}")
+    emulator.set_le_audio_active(mic=True)
+    assert err(lua, "frame.microphone.read(64)") == (
+        "Microphone taken over by LE Audio"
+    )
+    assert lua("return frame.microphone.read(64)") is None
+
+
 def test_le_audio_active(lua, emulator):
     emulator.set_le_audio_active(speaker=True, mic=True)
     assert lua("return frame.bluetooth.le_audio().speaker_active") is True
     assert lua("return frame.microphone.status()") == "le_audio"
-    assert err(lua, "frame.microphone.start{}") == "Microphone in use by LE Audio"
+    # The configuration is checked first, then the driver refuses the mic
+    assert err(lua, "frame.microphone.start{sample_rate=1}") == (
+        "Sample rate must be 8000 or 16000"
+    )
+    assert err(lua, "frame.microphone.start{}") == (
+        "Failed to initialize microphone (may be occupied by LE Audio)"
+    )
     assert err(lua, "frame.speaker.start{}") == (
         "Failed to initialize speaker (may be occupied by LE Audio)"
     )
@@ -299,7 +389,10 @@ def test_speaker_has_one_owner(lua):
     assert err(lua, "frame.speaker.start{}") == (
         "Failed to initialize speaker (may be occupied by LE Audio)"
     )
-    lua("frame.sound.stop()")
+    # play_async during a speaker stream is accepted and plays nothing
+    lua("frame.sound.stop() frame.speaker.start{}")
+    assert lua("return frame.sound.play_async('blip')") is True
+    assert lua("return frame.sound.is_playing()") is False
 
 
 def test_sound_arguments(lua):

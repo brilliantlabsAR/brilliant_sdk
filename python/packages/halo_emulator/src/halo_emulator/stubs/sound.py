@@ -77,10 +77,14 @@ class SoundStub:
             return (None, "unknown sound preset", _ENOENT)
         # One owner at a time: a frame.speaker stream or a sound that is
         # still playing keeps the speaker
-        if self.is_playing() or (
-            self._speaker is not None and self._speaker._streaming
-        ):
+        if self.is_playing():
             return (None, "speaker is busy", _EBUSY)
+        if self._speaker is not None and self._speaker._streaming:
+            if func == "play":
+                return (None, "speaker is busy", _EBUSY)
+            # play_async only queues the sound; its worker then fails to
+            # get the speaker and plays nothing, without telling Lua
+            return None
         self._playing_until = time.monotonic() + duration_ms / 1000.0
         return None  # success; duration already armed
 

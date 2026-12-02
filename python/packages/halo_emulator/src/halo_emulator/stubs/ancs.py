@@ -72,7 +72,7 @@ def _check_string(value: Any, arg: int, func: str) -> str:
         return value
     if is_number(value):
         return str(value)
-    got = "no value" if value is None else lua_typename(value)
+    got = _lua.got_name(value, arg)
     raise TypeError(
         f"bad argument #{arg} to '{func}' (string expected, got {got})"
     )

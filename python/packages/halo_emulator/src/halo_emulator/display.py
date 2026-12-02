@@ -14,6 +14,7 @@ from typing import Sequence
 import numpy as np
 from PIL import Image, ImageDraw
 
+from halo_emulator.stubs import _lua
 from halo_emulator.stubs._lua import (
     check_integer,
     check_table,
@@ -573,7 +574,7 @@ class DisplayBuffer:
         if isinstance(txt, bytes):
             txt = txt.decode("latin-1")
         if not isinstance(txt, str):
-            got = "no value" if txt is None else lua_typename(txt)
+            got = _lua.got_name(txt, 1)
             raise TypeError(
                 f"bad argument #1 to 'text' (string expected, got {got})"
             )
@@ -622,7 +623,7 @@ class DisplayBuffer:
         elif is_number(data):
             raw = _lua_number_text(data).encode("latin-1")
         else:
-            got = "no value" if data is None else lua_typename(data)
+            got = _lua.got_name(data, 6)
             raise TypeError(
                 f"bad argument #6 to 'bitmap' (string expected, got {got})"
             )
@@ -746,10 +747,10 @@ class DisplayBuffer:
         # Firmware maps only the exact percents back; anything else reads 0
         return _BRIGHTNESS_PERCENT_TO_LEVEL.get(self._brightness_percent, 0)
 
-    def brightness(self, value: int | None = None) -> int | None:
-        if value is None:
+    def brightness(self, value: Any = None) -> int | None:
+        if value is None and _lua.nargs() == 0:
             return self._brightness_percent
-        value = int(value)
+        value = _lua.check_integer(value, 1, "brightness")
         if value < 0 or value > 100:
             raise ValueError("Brightness must be 0-100")
         self._brightness_percent = value
@@ -770,7 +771,7 @@ class DisplayBuffer:
         The emulator tracks the state but keeps rendering; on hardware a
         suspended panel shows nothing until ``power_save(false)``.
         """
-        if enable is None:
+        if enable is None and _lua.nargs() == 0:
             return self._suspended
         if not isinstance(enable, bool):
             raise ValueError("argument must be boolean")

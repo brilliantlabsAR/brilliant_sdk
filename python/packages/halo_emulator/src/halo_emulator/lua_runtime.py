@@ -29,17 +29,25 @@ from halo_emulator.stubs.system import (
 from halo_emulator.stubs.time_stubs import TimeStub
 
 
-# Lua half of the stub guard: turns a failed call into a plain Lua error.
-# Level 0 adds no position, as luaL_error from a C function adds none.
+# Lua half of the stub guard: turns a failed call into a Lua error with the
+# position luaL_error would give it.
 _GUARD_LUA = """
+local getinfo = debug.getinfo
 return function(guard)
     return function(...)
         local r = table.pack(guard(select('#', ...), ...))
         if r[1] then
             return table.unpack(r, 2, r.n)
         end
-        -- r[3]: an error value to raise untouched (lua_error)
-        error(r[2], r[3] and 0 or 2)
+        -- r[3]: an error value to raise untouched (lua_error). Otherwise
+        -- the message gets the caller's position, as luaL_error gives it.
+        -- After `return frame.f()` the caller's frame is gone (a C function
+        -- is not tail-called, this wrapper is), so no position is added
+        -- rather than the wrong one.
+        if r[3] or getinfo(1, 't').istailcall then
+            error(r[2], 0)
+        end
+        error(r[2], 2)
     end
 end
 """
@@ -88,6 +96,10 @@ def _make_guard(fn: Callable, system: SystemStub) -> Callable:
             return (False, exc.value, True)
         except Exception as exc:
             return (False, str(exc))
+        finally:
+            # A stub called from Python (a test, the emulator itself) is a
+            # call with no arguments it did not pass
+            _lua.set_nargs(0)
         if isinstance(result, tuple):
             return (True, *result)
         return (True, result)
@@ -343,31 +355,34 @@ def build_lua_runtime(
 local _read_module = _py_read_module
 local _reraise_interrupt = _py_reraise_interrupt
 local type, tostring, error, load, pcall = type, tostring, error, load, pcall
+local getinfo = debug.getinfo
 _py_read_module = nil
 _py_reraise_interrupt = nil
 require = function(modname)
+    -- as in the stub guard: no position after `return require(...)`
+    local level = getinfo(1, 't').istailcall and 0 or 2
     if type(modname) == 'number' then modname = tostring(modname) end
     if type(modname) ~= 'string' then
         error("bad argument #1 to 'require' (string expected, got "
-              .. (modname == nil and 'no value' or type(modname)) .. ")", 2)
+              .. (modname == nil and 'no value' or type(modname)) .. ")", level)
     end
     local filename = modname .. '.lua'
     if #filename + 5 >= 256 then
-        error('module name too long', 2)
+        error('module name too long', level)
     end
     local src = _read_module(filename)
     if not src then
-        error('cannot open file: ' .. filename, 2)
+        error('cannot open file: ' .. filename, level)
     end
     local chunk, err = load(src, filename, 't')
     if not chunk then
-        error("error loading module '" .. modname .. "': " .. tostring(err), 2)
+        error("error loading module '" .. modname .. "': " .. tostring(err), level)
     end
     local ok, result = pcall(chunk)
     if not ok then
         _reraise_interrupt()
         error("error executing module '" .. modname .. "': "
-              .. tostring(result), 2)
+              .. tostring(result), level)
     end
     return result
 end

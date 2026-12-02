@@ -195,7 +195,7 @@ def test_methods_check_their_receiver(lua):
 
 def test_names_must_be_strings(lua):
     assert err(lua, "frame.file.open(nil, 'w')") == (
-        "bad argument #1 to 'open' (string expected, got no value)"
+        "bad argument #1 to 'open' (string expected, got nil)"
     )
     assert err(lua, "frame.file.mkdir({})") == (
         "bad argument #1 to 'mkdir' (string expected, got table)"

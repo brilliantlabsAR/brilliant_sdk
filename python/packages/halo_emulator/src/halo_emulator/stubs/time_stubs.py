@@ -9,8 +9,13 @@ from typing import Any
 from halo_emulator.stubs import _lua
 
 # The firmware takes an optional sign, then sscanf("%u:%u"): blanks before
-# either number are skipped and anything after the minutes is ignored
-_ZONE_RE = re.compile(r"^([+-]?)\s*\+?(\d+):\s*\+?(\d+)")
+# either number are skipped, each may carry a sign of its own (a negative
+# one wraps to a huge unsigned value) and anything after the minutes is
+# ignored
+_ZONE_RE = re.compile(r"^([+-]?)\s*([+-]?)(\d+):\s*([+-]?)(\d+)")
+
+# The last second the host can break down, less the largest zone offset
+_MAX_TIME = 253402300799 - 14 * 3600
 
 
 class TimeStub:
@@ -55,8 +60,12 @@ class TimeStub:
         if not m:
             raise ValueError("time zone must be in format '+HH:MM' or '-HH:MM'")
         sign = -1 if m.group(1) == "-" else 1
-        hour = int(m.group(2))
-        minute = int(m.group(3))
+        hour = int(m.group(3))
+        minute = int(m.group(5))
+        if m.group(2) == "-" and hour:
+            hour = 2 ** 32 - hour
+        if m.group(4) == "-" and minute:
+            minute = 2 ** 32 - minute
         if (sign > 0 and hour > 14) or (sign < 0 and hour > 12):
             raise ValueError("hour must be between -12 and +14")
         if minute not in (0, 30, 45):
@@ -71,14 +80,14 @@ class TimeStub:
 
     def date(self, timestamp: Any = None) -> Any:
         if _lua.nargs() == 0:
-            ts = int(self._utc_base + _time.monotonic())
+            ts = self._utc_base + _time.monotonic()
         else:
             ts = float(_lua.check_number(timestamp, 1, "date"))
             if ts < 0:
                 raise ValueError("timestamp must be non-negative")
-            # Firmware converts to a 64-bit time_t; keep within what the
-            # host can break down
-            ts = int(min(ts, 253402300799.0 - 14 * 3600))
+        # Firmware converts to a 64-bit time_t; keep within what the host
+        # can break down (a NaN reads as 0)
+        ts = int(min(ts, _MAX_TIME)) if ts == ts else 0
         # Firmware applies the zone offset to the UTC timestamp, then
         # breaks it down with gmtime (no host-local timezone involved).
         local = ts + self._tz_offset_minutes * 60

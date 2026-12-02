@@ -161,6 +161,13 @@ class ImuStub:
                     raise ValueError(
                         f"failed to set accelerometer {label}: -22"
                     )
+        magnetometer = options["magnetometer"]
+        if _lua.is_table(magnetometer) and _lua.is_number(
+            _lua._str_to_number(magnetometer["full_scale"])
+        ):
+            # The magnetometer driver has no settable range (-ENOTSUP);
+            # its sampling frequency is accepted
+            raise ValueError("failed to set magnetometer full scale: -134")
 
     # ---- called from event dispatch (Lua thread) ----
 

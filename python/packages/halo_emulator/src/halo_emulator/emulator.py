@@ -122,9 +122,11 @@ class HaloEmulator:
                      self._compression, self._microphone, self._camera,
                      self._ancs, self._system, self._speaker):
             stub.reset()
-        # Data that arrived for the previous VM is flushed, as on firmware
+        # Bluetooth data, button presses and taps that arrived for the
+        # previous VM are flushed, as on firmware (and so is a stop() meant
+        # for a script that had already ended)
         for event in self._event_queue.drain():
-            if event.type != "ble":
+            if event.type == "ancs":
                 self._event_queue.put(event)
         self._system._interrupt = None
         self._lua = build_lua_runtime(
@@ -378,8 +380,9 @@ class HaloEmulator:
             self._bluetooth._le_speaker_active = bool(speaker)
         if mic is not None:
             self._bluetooth._le_mic_active = bool(mic)
-            if mic:
+            if mic and self._microphone._streaming:
                 self._microphone.stop()
+                self._microphone._taken_over = True
 
     def set_battery_level(self, level: int) -> None:
         self._system._battery_level = int(level)
