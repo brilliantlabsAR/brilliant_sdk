@@ -397,7 +397,7 @@ wheels = [
 
 [[package]]
 name = "halo-emulator"
-version = "2.3.0"
+version = "2.4.0"
 source = { editable = "packages/halo_emulator" }
 dependencies = [
     { name = "lupa" },
