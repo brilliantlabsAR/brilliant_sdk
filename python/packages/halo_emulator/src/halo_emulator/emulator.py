@@ -12,6 +12,7 @@ from PIL import Image
 from halo_emulator.display import DisplayBuffer
 from halo_emulator.event_queue import Event, EventQueue
 from halo_emulator.stubs.bluetooth import BluetoothStub
+from halo_emulator.stubs.ancs import AncsStub
 from halo_emulator.stubs.button import ButtonStub
 from halo_emulator.stubs.compression import CompressionStub
 from halo_emulator.stubs.file_stubs import FileStub
@@ -78,6 +79,8 @@ class HaloEmulator:
         self._display = DisplayBuffer()
         self._bluetooth = BluetoothStub()
         self._button = ButtonStub()
+        self._ancs = AncsStub()
+        self._ancs._signal = lambda: self._event_queue.put(Event(type="ancs"))
         self._imu = ImuStub(runtime=None)  # runtime set in lua_runtime.py
         self._time = TimeStub(runtime=None)
         self._file = FileStub(self._sandbox_dir)
@@ -116,7 +119,8 @@ class HaloEmulator:
         from halo_emulator.lua_runtime import build_lua_runtime
         # A VM start drops every callback registered by the previous VM
         for stub in (self._button, self._imu, self._bluetooth,
-                     self._compression, self._microphone, self._camera):
+                     self._compression, self._microphone, self._camera,
+                     self._ancs):
             stub.reset()
         self._system._interrupt = None
         self._lua = build_lua_runtime(
@@ -132,6 +136,7 @@ class HaloEmulator:
             microphone=self._microphone,
             sound=self._sound,
             camera=self._camera,
+            ancs=self._ancs,
             sandbox_dir=self._sandbox_dir,
         )
         if self._print_handler is not None:
@@ -244,6 +249,8 @@ class HaloEmulator:
             self._button.fire_double()
         elif event.type == "button_long":
             self._button.fire_long()
+        elif event.type == "ancs":
+            self._ancs.drain()
         elif event.type == "imu_tap":
             self._imu.fire_tap(event.data or "single")
 
@@ -267,6 +274,65 @@ class HaloEmulator:
         if kind not in TAP_KINDS:
             raise ValueError(f"kind must be one of {TAP_KINDS}")
         self._event_queue.put(Event(type="imu_tap", data=kind))
+
+    def set_ancs_available(self, available: bool = True) -> None:
+        """Play an iPhone connecting (or going away): frame.ancs.is_available()
+        follows, and the availability callback fires on a change."""
+        self._ancs.set_available(available)
+
+    def inject_ancs_notification(
+        self,
+        title: str | None = None,
+        message: str | None = None,
+        *,
+        uid: int | None = None,
+        event: str = "added",
+        category: str | int = "other",
+        app_identifier: str | None = None,
+        subtitle: str | None = None,
+        date: str | None = None,
+        positive_action_label: str | None = None,
+        negative_action_label: str | None = None,
+        category_count: int = 1,
+        silent: bool = False,
+        important: bool = False,
+        pre_existing: bool = False,
+    ) -> int:
+        """Play the phone posting, changing (``event="modified"``) or
+        clearing (``event="removed"``) a notification, and return its uid.
+
+        The Lua notification callback gets the event if the script is
+        subscribed; the phone keeps the notification either way, so
+        frame.ancs.get_notification_attributes(uid) can fetch its text and
+        a later subscription replays it with ``pre_existing=true``. The
+        action labels decide whether frame.ancs.perform_action() can
+        succeed. ``date`` is ``yyyyMMdd'T'HHmmSS``."""
+        return self._ancs.notify(
+            uid=uid, event=event, category=category,
+            category_count=category_count, silent=silent,
+            important=important, pre_existing=pre_existing,
+            attrs={
+                "title": title, "message": message,
+                "app_identifier": app_identifier, "subtitle": subtitle,
+                "date": date,
+                "positive_action_label": positive_action_label,
+                "negative_action_label": negative_action_label,
+            },
+        )
+
+    def set_ancs_app_name(self, app_identifier: str, display_name: str | None) -> None:
+        """The display name frame.ancs.get_app_attributes() reports for an
+        app (``None`` forgets it)."""
+        self._ancs.set_app_name(app_identifier, display_name)
+
+    def inject_ancs_error(self, request: str, error: str = "timeout") -> None:
+        """Make the next ``"attributes"``, ``"app_attributes"`` or
+        ``"action"`` request deliver ``error`` to its callback."""
+        self._ancs.fail_next(request, error)
+
+    def get_ancs_actions(self) -> list[tuple[int, str]]:
+        """The (uid, action) pairs the script performed successfully."""
+        return self._ancs.actions()
 
     def inject_microphone_data(self, data: bytes) -> None:
         """Queue capture bytes for the Lua script's frame.microphone.read()."""

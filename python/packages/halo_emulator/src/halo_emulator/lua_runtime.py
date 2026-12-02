@@ -11,6 +11,7 @@ import lupa.lua54 as lupa
 from halo_emulator.display import DisplayBuffer
 from halo_emulator.event_queue import EventQueue
 from halo_emulator.stubs.bluetooth import BluetoothStub
+from halo_emulator.stubs.ancs import AncsStub
 from halo_emulator.stubs.button import ButtonStub
 from halo_emulator.stubs.camera import CameraStub
 from halo_emulator.stubs.compression import CompressionStub
@@ -110,6 +111,7 @@ def build_lua_runtime(
     speaker: SpeakerStub,
     microphone: MicrophoneStub,
     sound: SoundStub,
+    ancs: AncsStub,
     camera: CameraStub,
     sandbox_dir: Path,
 ) -> lupa.LuaRuntime:
@@ -253,6 +255,19 @@ def build_lua_runtime(
     frame.sound = snd_tbl
 
     # ---- camera (test card or injected image; no sensor) ----
+    # ---- ancs (iOS notifications) ----
+    ancs._runtime = rt
+    ancs_tbl = rt.table()
+    for name in (
+        "notification_callback", "attributes_callback",
+        "app_attributes_callback", "action_callback",
+        "availability_callback", "is_available", "is_subscribed",
+        "get_notification_attributes", "get_app_attributes",
+        "perform_action",
+    ):
+        ancs_tbl[name] = getattr(ancs, name)
+    frame.ancs = ancs_tbl
+
     cam_tbl = rt.table()
     cam_tbl.capture = camera.capture
     cam_tbl.image_ready = camera.image_ready

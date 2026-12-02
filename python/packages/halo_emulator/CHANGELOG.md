@@ -2,6 +2,12 @@
 
 ### Added
 
+* `frame.ancs` (iOS notifications): the callbacks, `is_available()`,
+  `is_subscribed()`, `get_notification_attributes()`, `get_app_attributes()`
+  and `perform_action()`, with the firmware's event tables, defaults, error
+  text and queue lengths. A test plays the phone with
+  `HaloEmulator.set_ancs_available()`, `inject_ancs_notification()`,
+  `set_ancs_app_name()`, `inject_ancs_error()` and `get_ancs_actions()`
 * `frame.memory()`, added in Halo firmware 0.8.34: returns `total`, `free`,
   `largest`, `peak` and `lua` in bytes, plus `regions.internal` and
   `regions.itcm`. `lua` is the real size of the emulator's Lua VM; the heap

@@ -6,7 +6,7 @@ from typing import Any
 
 @dataclass
 class Event:
-    type: str  # 'ble', 'button_single', 'button_double', 'button_long', 'imu_tap', 'stop'
+    type: str  # 'ble', 'button_single', 'button_double', 'button_long', 'imu_tap', 'ancs', 'stop'
     data: Any = field(default=None)
 
 
