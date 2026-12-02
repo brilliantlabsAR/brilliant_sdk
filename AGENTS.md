@@ -68,6 +68,8 @@ language. Its README documents the REPL, test-writing API, and the supported
   emulator, ble unit tests). Device-marked tests are skipped unless
   `BRILLIANT_DEVICE=1`. Most `test_*.py` under `brilliant_ble/tests/` are
   standalone device scripts (`python <file> --name Halo`), not pytest tests.
+  CI runs the suite on Python 3.10 and 3.14 for any change under `python/`
+  (`.github/workflows/python-tests.yml`).
 - **Flutter** (`cd flutter`): `melos bootstrap` then `melos test` (no hardware).
 - **WebBluetooth**: no test suite; `npm run build` per package must pass.
 
