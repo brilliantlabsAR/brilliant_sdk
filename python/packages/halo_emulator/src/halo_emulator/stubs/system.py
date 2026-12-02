@@ -39,9 +39,11 @@ def call_protected(what: str, callback: Callable, *args: Any) -> None:
 # model of the device, not a limit the emulator enforces.
 _MEM_INTERNAL_TOTAL = 352_256
 _MEM_ITCM_TOTAL = 458_752
-# Held by firmware (not Lua) at idle. The internal figure is set so that an
-# idle emulator reports about the free memory an idle device does (764,800)
-_MEM_INTERNAL_FIRMWARE = 4_096
+# In use on an idle device: firmware plus the idle Lua VM. The emulator's own
+# idle VM is a different size (it carries the stub bindings), so the model
+# counts only what the VM has grown by since it was built: an idle emulator
+# reports the free memory an idle device does (764,800)
+_MEM_INTERNAL_FIRMWARE = 46_096
 _MEM_ITCM_FIRMWARE = 112
 # Extra held by firmware while the microphone is running
 _MEM_INTERNAL_MIC = 25_888
@@ -88,6 +90,8 @@ class SystemStub:
         self._runtime: Any = None  # lupa runtime, set by build_lua_runtime
         self._microphone: Any = None  # MicrophoneStub, set by build_lua_runtime
         self._gc_count: Callable[[], float] | None = None
+        # Size of the Lua VM when it was built, set by build_lua_runtime
+        self._lua_baseline: int = 0
         # High-water marks for frame.memory(): internal, itcm, combined
         self._mem_peak: list[int] = [0, 0, 0]
 
@@ -184,8 +188,9 @@ class SystemStub:
         """frame.memory() (firmware 0.8.34): heap statistics in bytes.
 
         `lua` is the real size of the emulator's Lua VM. The rest models the
-        Halo's two heaps around it: Lua fills the internal heap first, then
-        ITCM, and a running microphone holds what it does on the device.
+        Halo's two heaps: what the VM has grown by since it was built fills
+        the internal heap first, then ITCM, on top of an idle device's use,
+        and a running microphone holds what it does on the device.
         `peak` is the highest use seen by any frame.memory() call.
         """
         rt = self._runtime
@@ -201,11 +206,12 @@ class SystemStub:
             fw_internal += _MEM_INTERNAL_MIC
             fw_itcm += _MEM_ITCM_MIC
 
+        grown = max(0, lua_bytes - self._lua_baseline)
         lua_internal = min(
-            lua_bytes, _MEM_INTERNAL_TOTAL - _MEM_MIN_FREE - fw_internal
+            grown, _MEM_INTERNAL_TOTAL - _MEM_MIN_FREE - fw_internal
         )
         lua_itcm = min(
-            lua_bytes - lua_internal, _MEM_ITCM_TOTAL - _MEM_MIN_FREE - fw_itcm
+            grown - lua_internal, _MEM_ITCM_TOTAL - _MEM_MIN_FREE - fw_itcm
         )
         used = (fw_internal + lua_internal, fw_itcm + lua_itcm)
         free = (_MEM_INTERNAL_TOTAL - used[0], _MEM_ITCM_TOTAL - used[1])

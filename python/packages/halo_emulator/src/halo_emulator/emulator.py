@@ -16,6 +16,7 @@ from halo_emulator.stubs.button import ButtonStub
 from halo_emulator.stubs.compression import CompressionStub
 from halo_emulator.stubs.file_stubs import FileStub
 from halo_emulator.stubs.imu import TAP_KINDS, ImuStub
+from halo_emulator.stubs.camera import CameraStub
 from halo_emulator.stubs.microphone import MicrophoneStub
 from halo_emulator.stubs.sound import SoundStub
 from halo_emulator.stubs.speaker import SpeakerStub
@@ -83,6 +84,7 @@ class HaloEmulator:
         self._compression = CompressionStub()
         self._speaker = SpeakerStub()
         self._microphone = MicrophoneStub()
+        self._camera = CameraStub()
         self._sound = SoundStub(self._stop_event)
         self._system = SystemStub(
             event_queue=self._event_queue,
@@ -114,7 +116,7 @@ class HaloEmulator:
         from halo_emulator.lua_runtime import build_lua_runtime
         # A VM start drops every callback registered by the previous VM
         for stub in (self._button, self._imu, self._bluetooth,
-                     self._compression, self._microphone):
+                     self._compression, self._microphone, self._camera):
             stub.reset()
         self._system._interrupt = None
         self._lua = build_lua_runtime(
@@ -129,6 +131,7 @@ class HaloEmulator:
             speaker=self._speaker,
             microphone=self._microphone,
             sound=self._sound,
+            camera=self._camera,
             sandbox_dir=self._sandbox_dir,
         )
         if self._print_handler is not None:
@@ -270,6 +273,19 @@ class HaloEmulator:
         self._microphone.inject_data(bytes(data))
 
     # ------------------------------------------------------------------ configuration API
+
+    def set_camera_image(self, image: object = None) -> None:
+        """Set the picture frame.camera.capture() takes: a PIL image, a
+        path, or encoded image bytes. It is scaled to 640x480. ``None``
+        restores the built-in test card."""
+        self._camera.set_image(image)
+
+    def inject_camera_capture_error(
+        self, stage: str = "process", err: int = -5
+    ) -> None:
+        """Make the next frame.camera.capture() fail: image_ready() then
+        raises ``Capture error occurred (<stage>, err <err>)`` once."""
+        self._camera.fail_next_capture(stage, err)
 
     def set_battery_level(self, level: int) -> None:
         self._system._battery_level = int(level)

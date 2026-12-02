@@ -6,9 +6,18 @@
   `largest`, `peak` and `lua` in bytes, plus `regions.internal` and
   `regions.itcm`. `lua` is the real size of the emulator's Lua VM; the heap
   figures model the device's two heaps around it, with baselines measured on a
-  Halo Dev Kit, and drop while `frame.microphone` is running. The emulator
-  does not enforce the limit
+  Halo Dev Kit, and drop while `frame.microphone` is running: an idle
+  emulator reports an idle device's free memory. The emulator does not
+  enforce the limit
 
+* `frame.camera`: `capture`, `image_ready`, `read`, `read_raw`, `power_save`,
+  `is_awake` and the `mpix` table, following the firmware's state machine
+  (asleep after every VM start, asynchronous capture, firmware's error
+  messages). `read()` serves a 640x480 JPEG and `read_raw()` the Bayer frame
+  of a built-in test card or of the picture given to the new
+  `HaloEmulator.set_camera_image()`; `inject_camera_capture_error()` makes
+  the next capture fail. The `mpix` pipeline and controls are checked and
+  stored but do not change the picture
 * `halo` global, the same table as `frame`, as on firmware
 * Functions added to Halo firmware since 0.8.12. Each validates its arguments
   as firmware does, stores the setting and returns the firmware's table; none

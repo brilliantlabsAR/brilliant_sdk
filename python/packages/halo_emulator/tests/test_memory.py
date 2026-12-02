@@ -57,7 +57,7 @@ def test_memory_idle_matches_device(emulator):
     # Region sizes are the device's; idle free is close to a device's 764,800
     assert m["i_total"] == 352_256
     assert m["t_total"] == 458_752
-    assert abs(m["free"] - 764_800) < 16_384
+    assert abs(m["free"] - 764_800) < 4_096
     assert m["largest"] == 458_640
 
 
