@@ -78,6 +78,9 @@ def _check_string(value: Any, arg: int, func: str) -> str:
     )
 
 
+# Round trip to the phone for a request, in seconds
+_RESPONSE_DELAY = 0.005
+
 class AncsStub:
     def __init__(self) -> None:
         self._runtime: Any = None  # lupa runtime, set by build_lua_runtime
@@ -288,6 +291,13 @@ class AncsStub:
 
     # ---- called from Lua ----
 
+    def _signal_later(self) -> None:
+        """A request's result comes back from the phone a moment later, not
+        before the call that made it has returned."""
+        timer = threading.Timer(_RESPONSE_DELAY, self._signal)
+        timer.daemon = True
+        timer.start()
+
     def _set_callback(self, name: str, func: Any) -> None:
         _lua.check_callback(func)
         with self._lock:
@@ -397,7 +407,7 @@ class AncsStub:
             if error is not None:
                 result["error"] = error
             self._attr_q.append(result)
-        self._signal()
+        self._signal_later()
         return True
 
     def _begin(self) -> str | None:
@@ -435,7 +445,7 @@ class AncsStub:
                 if name:
                     result["display_name"] = name.decode("latin-1")
             self._app_q.append(result)
-        self._signal()
+        self._signal_later()
         return True
 
     def perform_action(self, uid: Any = None, action: Any = None) -> Any:
@@ -459,5 +469,5 @@ class AncsStub:
             else:
                 self._actions.append((uid, action))
             self._action_q.append(result)
-        self._signal()
+        self._signal_later()
         return True

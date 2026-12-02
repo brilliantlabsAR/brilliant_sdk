@@ -25,6 +25,9 @@ class EventQueue:
         except queue.Empty:
             return None
 
+    def empty(self) -> bool:
+        return self._q.empty()
+
     def drain(self) -> list[Event]:
         events: list[Event] = []
         while True:

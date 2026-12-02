@@ -71,7 +71,8 @@ def test_events_before_a_vm_start_are_flushed(emulator, tmp_path):
     (tmp_path / "main.lua").write_text(
         "frame.bluetooth.receive_callback(function(d) frame.bluetooth.send(d) end)\n"
         "frame.button.single(function() frame.bluetooth.send('btn') end)\n"
-        "frame.sleep(0.2) frame.bluetooth.send('done')"
+        "frame.sleep(0.2) frame.bluetooth.send('done')\n"
+        "frame.bluetooth.receive_callback(nil) frame.button.single(nil)"
     )
     emulator.inject_bluetooth_data(b"early")
     emulator.inject_button_single()

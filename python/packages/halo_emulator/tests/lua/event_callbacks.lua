@@ -11,4 +11,5 @@ end)
 frame.imu.tap_callback(function()
     frame.bluetooth.send('\x04')
 end)
-frame.sleep(5.0)
+-- Callbacks run between Lua instructions, not inside frame.sleep()
+for _ = 1, 500 do frame.sleep(0.01) end

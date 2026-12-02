@@ -57,6 +57,15 @@ _MEM_INTERNAL_LARGEST_DEN = 306_160
 _MEM_MIN_FREE = 1_024
 
 
+# Order in which the firmware's hook drains its event sources (Bluetooth
+# data, button, tap, ANCS); events of one source keep their order
+_SOURCE_ORDER = {
+    "ble": 0,
+    "button_single": 1, "button_double": 1, "button_long": 1,
+    "imu_tap": 2,
+    "ancs": 4,
+}
+
 # Event type -> frame.wakeup_source() value
 _WAKE_SOURCES = {
     "ble": "ble",
@@ -88,6 +97,10 @@ class SystemStub:
         # firmware re-raises on every VM instruction). Cleared by the
         # emulator once the exception has reached it.
         self._interrupt: BaseException | None = None
+        # True while callbacks are being delivered
+        self._draining: bool = False
+        # Installs the dispatch hook; set by build_lua_runtime
+        self._arm_hook: Callable[[], None] | None = None
         self._runtime: Any = None  # lupa runtime, set by build_lua_runtime
         self._microphone: Any = None  # MicrophoneStub, set by build_lua_runtime
         self._gc_count: Callable[[], float] | None = None
@@ -96,17 +109,63 @@ class SystemStub:
         # High-water marks for frame.memory(): internal, itcm, combined
         self._mem_peak: list[int] = [0, 0, 0]
 
-    # Polling loop shared by sleep / yield — dispatches injected events
+    # ---- callback dispatch -------------------------------------------
+    # The firmware runs a callback on the Lua thread at the next VM
+    # instruction after its event arrives, wherever the script is. No
+    # instruction runs inside a blocking C function, so nothing is delivered
+    # during frame.sleep(): it is delivered when the sleep returns. Here
+    # the events are delivered when a frame.* call returns to Lua (see the
+    # guard in lua_runtime) and from a count hook, which covers a loop that
+    # calls no frame.* function.
+
+    def pending(self) -> Any:
+        """Whether an injected event (or a stop) waits for the Lua thread;
+        2 when a stop or restart is unwinding the script."""
+        if self._interrupt is not None:
+            return 2
+        if self._stop_event.is_set():
+            return True
+        return not self._draining and not self._event_queue.empty()
+
+    def check_stop(self) -> None:
+        """Raise if the script is being stopped or restarted. Works inside
+        a callback and inside a coroutine, where nothing is dispatched."""
+        if self._interrupt is not None:
+            raise self._interrupt
+        if self._stop_event.is_set():
+            self._interrupt = EmulatorStopException("Emulator stopped")
+            raise self._interrupt
+
+    def dispatch_pending(self) -> None:
+        """Deliver every queued event. Called on the Lua thread only. Not
+        re-entered: a callback runs to completion before the next event."""
+        self.check_stop()
+        if self._draining:
+            return
+        self._draining = True
+        try:
+            while True:
+                self.check_stop()
+                events = self._event_queue.drain()
+                if not events:
+                    return
+                if any(event.type == "stop" for event in events):
+                    self._stop_event.set()
+                    self.check_stop()
+                # The firmware drains one source at a time, in this order
+                events.sort(key=lambda e: _SOURCE_ORDER.get(e.type, 9))
+                for event in events:
+                    self._dispatch_fn(event)
+        except (EmulatorStopException, EmulatorRestartException) as exc:
+            self._interrupt = exc
+            raise
+        finally:
+            self._draining = False
+
     def _poll(self, seconds: float) -> None:
-        deadline = time.monotonic() + seconds
-        while time.monotonic() < deadline:
-            if self._stop_event.is_set():
-                raise EmulatorStopException("Emulator stopped")
-            for event in self._event_queue.drain():
-                if event.type == "stop":
-                    raise EmulatorStopException("Emulator stopped")
-                self._dispatch_fn(event)
-            time.sleep(0.001)
+        """Block for frame.sleep(): no callback runs until it returns."""
+        if self._stop_event.wait(seconds):
+            raise EmulatorStopException("Emulator stopped")
 
     # Sleep-mode wait: callbacks do NOT run while asleep; an injected event
     # is a wake source instead. Returns the wake source ("timeout" when the
@@ -137,6 +196,7 @@ class SystemStub:
     def reset(self) -> None:
         """VM start: stay_awake goes back to false."""
         self._stay_awake_flag = False
+        self._draining = False
 
     @staticmethod
     def _timeout(seconds: Any, func: str) -> float | None:
@@ -176,13 +236,10 @@ class SystemStub:
         )
 
     def yield_(self) -> None:
-        """frame.yield() — single queue drain."""
+        """frame.yield(): gives pending callbacks a place to run (they run
+        as this call returns, like after any other frame.* call)."""
         if self._stop_event.is_set():
             raise EmulatorStopException("Emulator stopped")
-        for event in self._event_queue.drain():
-            if event.type == "stop":
-                raise EmulatorStopException("Emulator stopped")
-            self._dispatch_fn(event)
 
     def stay_awake(self, enabled: Any = None) -> bool | None:
         n = _lua.nargs()

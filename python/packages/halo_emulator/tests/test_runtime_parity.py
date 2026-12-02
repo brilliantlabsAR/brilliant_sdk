@@ -73,6 +73,7 @@ def test_callback_error_is_logged_and_script_continues(
     )
     with caplog.at_level(logging.ERROR, logger="halo_emulator"):
         emulator.start()
+        time.sleep(0.1)  # let the script register its callbacks
         emulator.inject_button_single()
         emulator.inject_imu_tap("single")
         emulator.inject_bluetooth_data(b"x")
