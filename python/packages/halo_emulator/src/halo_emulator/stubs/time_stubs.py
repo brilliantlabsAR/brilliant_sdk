@@ -6,23 +6,31 @@ import re
 import time as _time
 from typing import Any
 
-_ZONE_RE = re.compile(r"^([+-]?)(\d+):(\d+)$")
+from halo_emulator.stubs import _lua
+
+# The firmware takes an optional sign, then sscanf("%u:%u"): blanks before
+# either number are skipped, each may carry a sign of its own (a negative
+# one wraps to a huge unsigned value) and anything after the minutes is
+# ignored
+_ZONE_RE = re.compile(r"^([+-]?)\s*([+-]?)(\d+):\s*([+-]?)(\d+)")
+
+# The last second the host can break down, less the largest zone offset
+_MAX_TIME = 253402300799 - 14 * 3600
 
 
 class TimeStub:
     def __init__(self, runtime: Any) -> None:
         self._runtime = runtime
         self._tz_offset_minutes: int = 0  # signed total, -720..+840
-        self._utc_base: float | None = None  # None = use real clock
+        # Until the app sets the clock it reads uptime (boot = epoch 0)
+        self._utc_base: float = -_time.monotonic()
 
     # ------------------------------------------------------------------ utc
 
-    def utc(self, timestamp: float | None = None) -> float:
-        if timestamp is None:
-            if self._utc_base is not None:
-                return self._utc_base + _time.monotonic()
-            return _time.time()
-        timestamp = float(timestamp)
+    def utc(self, timestamp: Any = None) -> float:
+        if _lua.nargs() == 0:
+            return self._utc_base + _time.monotonic()
+        timestamp = float(_lua.check_number(timestamp, 1, "utc"))
         if timestamp < 0:
             raise ValueError("timestamp must be non-negative")
         self._utc_base = timestamp - _time.monotonic()
@@ -37,20 +45,27 @@ class TimeStub:
         sign = "-" if total < 0 else "+"
         return f"{sign}{magnitude // 60:02d}:{magnitude % 60:02d}"
 
-    def zone(self, offset: str | None = None) -> str:
+    def zone(self, offset: Any = None) -> str:
         """Get, or set and return, the timezone offset ("±HH:MM").
 
         Both getter and setter return the normalised stored zone, as the
         firmware does since 0.8.8.
         """
-        if offset is None:
+        if _lua.nargs() == 0:
             return self._format_zone()
-        m = _ZONE_RE.match(str(offset))
+        offset = _lua.check_string(offset, 1, "zone")
+        if isinstance(offset, bytes):
+            offset = offset.decode("latin-1")
+        m = _ZONE_RE.match(offset)
         if not m:
             raise ValueError("time zone must be in format '+HH:MM' or '-HH:MM'")
         sign = -1 if m.group(1) == "-" else 1
-        hour = int(m.group(2))
-        minute = int(m.group(3))
+        hour = int(m.group(3))
+        minute = int(m.group(5))
+        if m.group(2) == "-" and hour:
+            hour = 2 ** 32 - hour
+        if m.group(4) == "-" and minute:
+            minute = 2 ** 32 - minute
         if (sign > 0 and hour > 14) or (sign < 0 and hour > 12):
             raise ValueError("hour must be between -12 and +14")
         if minute not in (0, 30, 45):
@@ -63,13 +78,16 @@ class TimeStub:
 
     # ------------------------------------------------------------------ date
 
-    def date(self, timestamp: float | None = None) -> Any:
-        if timestamp is None:
-            ts = self.utc()
+    def date(self, timestamp: Any = None) -> Any:
+        if _lua.nargs() == 0:
+            ts = self._utc_base + _time.monotonic()
         else:
-            ts = float(timestamp)
+            ts = float(_lua.check_number(timestamp, 1, "date"))
             if ts < 0:
                 raise ValueError("timestamp must be non-negative")
+        # Firmware converts to a 64-bit time_t; keep within what the host
+        # can break down (a NaN reads as 0)
+        ts = int(min(ts, _MAX_TIME)) if ts == ts else 0
         # Firmware applies the zone offset to the UTC timestamp, then
         # breaks it down with gmtime (no host-local timezone involved).
         local = ts + self._tz_offset_minutes * 60

@@ -12,6 +12,7 @@ import struct
 import threading
 from typing import Any, Callable
 
+from halo_emulator.stubs import _lua
 from halo_emulator.stubs._lua import (
     check_integer,
     check_table,
@@ -20,6 +21,9 @@ from halo_emulator.stubs._lua import (
     opt_integer,
     truthy,
 )
+
+# Capture ring size on the device
+_RING_BYTES = 65536
 
 # Gain used by start{} when none was ever set with gain(n)
 _DEFAULT_GAIN = 1
@@ -82,12 +86,21 @@ class MicrophoneStub:
         self._streaming: bool = False
         self._aec: bool = False
         self._voice: bool = False
+        self._use_lc3: bool = False
+        self._taken_over: bool = False
+        self._bluetooth: Any = None  # BluetoothStub, set by build_lua_runtime
         self._buffer = bytearray()
         self._buffer_lock = threading.Lock()
 
     def reset(self) -> None:
-        """VM start: the firmware drops the AAD callback."""
+        """VM start: the firmware drops the AAD callback, stops the stream
+        and clears the voice filter (the echo canceller setting stays)."""
         self._aad_cb = None
+        self._streaming = False
+        self._voice = False
+        self._taken_over = False
+        with self._buffer_lock:
+            self._buffer.clear()
 
     def start(self, cfg: Any = None) -> None:
         """Follows lua_microphone.c step by step: the order decides what a
@@ -139,14 +152,26 @@ class MicrophoneStub:
             if bitrate % 8000 != 0 or bitrate > 96000:
                 raise ValueError("Bitrate must be multiple of 8000 and <= 96000")
 
+        # Everything is checked before the driver is asked for the mic
+        if self._bluetooth is not None and self._bluetooth._le_mic_active:
+            raise RuntimeError(
+                "Failed to initialize microphone (may be occupied by LE Audio)"
+            )
+
         self._gain = gain
+        self._use_lc3 = use_lc3
         self._streaming = True
 
-    def read(self, byte_count: int) -> str | None:
-        n = int(byte_count)
-        if n <= 0 or n % 2 != 0:
+    def read(self, byte_count: Any = None) -> str | None:
+        n = check_integer(byte_count, 1, "read")
+        if self._taken_over:
+            # Reported once, by the first read after a phone took the mic
+            self._taken_over = False
+            raise RuntimeError("Microphone taken over by LE Audio")
+        if n == 0 or n % 2 != 0:
             raise ValueError("Bytes must be positive and even")
-        if n > 4096:
+        # The count is unsigned on firmware, so a negative one is huge
+        if n < 0 or n > 4096:
             raise ValueError("Bytes exceeds maximum of 4096")
         if not self._streaming:
             return None
@@ -154,15 +179,16 @@ class MicrophoneStub:
             if not self._buffer:
                 return ""  # streaming but nothing buffered
             to_read = min(len(self._buffer), n)
-            to_read -= to_read % 2  # PCM reads are truncated to an even count
+            if not self._use_lc3:
+                to_read -= to_read % 2  # PCM keeps 16-bit sample alignment
             if to_read == 0:
                 return ""
             chunk = bytes(self._buffer[:to_read])
             del self._buffer[:to_read]
         return chunk.decode("latin-1")
 
-    def gain(self, val: int | None = None) -> int | None:
-        if val is None:
+    def gain(self, val: Any = None) -> int | None:
+        if _lua.nargs() == 0:
             # The running stream's gain, else the saved one
             if self._streaming:
                 return self._gain
@@ -178,7 +204,7 @@ class MicrophoneStub:
     def le_audio(self, cfg: Any = None) -> Any:
         """frame.microphone.le_audio([{gain=, aec=}]): the microphone a phone
         hears during a call. A field left out goes back to its default."""
-        if cfg is not None:
+        if _lua.nargs() > 0:
             check_table(cfg, 1, "le_audio")
             # -1 (and a field left out) means "the build default"
             gain, aec = opt_integer(cfg["gain"], -1), cfg["aec"]
@@ -199,7 +225,7 @@ class MicrophoneStub:
             if arg not in ("defaults", b"defaults"):
                 raise ValueError("aec_tune: expected a table or 'defaults'")
             self._aec_tune = _aec_tune_defaults()
-        elif arg is not None:
+        elif _lua.nargs() > 0:
             check_table(arg, 1, "aec_tune")
             new = dict(self._aec_tune)
             for key, value in arg.items():
@@ -256,23 +282,26 @@ class MicrophoneStub:
             self._buffer.clear()
 
     def status(self) -> str:
-        # "le_audio" (LE Audio preemption) is not modelled in the emulator
+        if self._bluetooth is not None and self._bluetooth._le_mic_active:
+            return "le_audio"
         return "streaming" if self._streaming else "stopped"
 
-    def aec(self, enable: bool | None = None) -> bool | None:
-        if enable is None:
+    def aec(self, enable: Any = None) -> bool | None:
+        if _lua.nargs() == 0:
             return self._aec
-        self._aec = bool(enable)
+        self._aec = truthy(enable)
         return None
 
-    def voice(self, enable: bool | None = None) -> bool | None:
-        if enable is None:
+    def voice(self, enable: Any = None) -> bool | None:
+        if _lua.nargs() == 0:
             return self._voice
-        self._voice = bool(enable)
+        self._voice = truthy(enable)
         return None
 
-    def diag(self, cmd: str) -> Any:
-        cmd = str(cmd)
+    def diag(self, cmd: Any = None) -> Any:
+        cmd = _lua.check_string(cmd, 1, "diag")
+        if isinstance(cmd, bytes):
+            cmd = cmd.decode("latin-1")
         if cmd == "stats":
             # Real firmware returns canceller/PDM/clock probe counters;
             # the emulator returns an empty table.
@@ -283,10 +312,22 @@ class MicrophoneStub:
 
     def aad_callback(
         self,
-        func: Callable | None,
-        threshold: int = 90,
-        silent_period: int = 1000,
+        func: Callable | None = None,
+        threshold: Any = None,
+        silent_period: Any = None,
     ) -> None:
+        # The previous callback is dropped first, so a call that fails
+        # leaves none registered
+        self._aad_cb = None
+        _lua.check_callback(func, "Expected function or nil")
+        if func is None:
+            return
+        threshold = opt_integer(threshold, 90)
+        if not 60 <= threshold <= 100:
+            raise ValueError("Threshold must be between 60 and 100 dB")
+        silent_period = opt_integer(silent_period, 1000)
+        if not 0 <= silent_period <= 10000:
+            raise ValueError("Silent period must be between 0 and 10000 ms")
         self._aad_cb = func
 
     # ---- called from Python (test / host injection) ----
@@ -294,4 +335,12 @@ class MicrophoneStub:
     def inject_data(self, data: bytes) -> None:
         """Queue capture bytes for the Lua script to read()."""
         with self._buffer_lock:
-            self._buffer.extend(data)
+            # The device's ring holds 64 KiB. When a chunk does not fit,
+            # the oldest data is discarded a whole chunk at a time
+            space = _RING_BYTES - len(self._buffer)
+            if data and len(data) > space:
+                short = len(data) - space
+                discard = -(-short // len(data)) * len(data)
+                del self._buffer[:discard]
+                space = _RING_BYTES - len(self._buffer)
+            self._buffer.extend(data[:space])

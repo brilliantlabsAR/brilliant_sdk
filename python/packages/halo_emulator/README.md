@@ -125,7 +125,7 @@ emu.inject_imu_tap('double')                       # frame.imu.tap_callback('dou
 emu.inject_microphone_data(b'...')                 # queue frame.microphone.read() data
 ```
 
-Events are dispatched from within the Lua thread (inside `frame.sleep()`), so Lua callbacks fire safely.
+Events are dispatched from within the Lua thread (inside `frame.sleep()`), so Lua callbacks fire safely. Inject after `start()` or `connect()`: a VM start discards Bluetooth data, button presses and taps that are still pending, as the device does.
 
 ### Configuration
 
@@ -135,6 +135,8 @@ emu.set_battery_charging(True)                     # frame.battery_charging() �
 emu.set_imu_direction(pitch=15.0, roll=-5.0)       # frame.imu.direction() (heading is always 0.0)
 emu.set_imu_raw(compass=(10, 20, 30), accel=(0, 0, 1000))  # frame.imu.raw()
 emu.set_wakeup_source('button')                    # frame.wakeup_source() → 'button'
+emu.set_bluetooth_connected(False)                 # frame.bluetooth.is_connected() → false; send() raises
+emu.set_le_audio_active(speaker=True, mic=True)    # a phone holds the speaker / microphone
 emu.set_camera_image('scene.jpg')                  # picture frame.camera.capture() takes
 emu.inject_camera_capture_error('dequeue', -11)    # next capture fails in image_ready()
 ```
@@ -253,11 +255,19 @@ script carries on, as the firmware runs callbacks under `pcall`. Every
 callback is dropped when the Lua VM restarts (`frame.light_sleep()` wake, or
 a new `start()`/`connect()`), so the script must register them again.
 
+An error raised by a `frame.*` function is a string that starts with the
+position of the Lua code that called it (`[string "..."]:3: not connected`),
+as on the device; match on the message, not the whole string. (After a tail
+call, `return frame.f(...)`, the emulator adds no position; the device
+reports that line.) Functions tell
+a missing argument from `nil` as firmware does: `frame.button.single(nil)`
+clears the callback and `frame.button.single()` is an error.
+
 `pcall` cannot swallow a shutdown or restart: after `pcall(frame.reboot)` or
 `pcall(frame.light_sleep, 5)` the next `frame.*` call unwinds the script.
 
 ### System
-`sleep`, `light_sleep`, `standby`, `yield`, `stay_awake`, `reboot`, `battery_level`, `battery_voltage`, `battery_charging`, `wakeup_source`, `get_eui`, `memory`
+`sleep`, `light_sleep`, `standby`, `yield`, `stay_awake`, `reboot`, `battery_level`, `battery_voltage`, `battery_charging`, `wakeup_source`, `get_eui`, `get_se_revision`, `memory`
 
 Sleep semantics follow firmware 0.8.8: `standby([s])` resumes in place after a
 timeout or injected wake event; `light_sleep([s])` restarts the Lua VM and runs
@@ -276,10 +286,17 @@ use seen by a `frame.memory()` call. The emulator does not enforce the limit:
 an allocation that would fail on the device with "not enough memory" succeeds
 here, so check `largest` rather than relying on an error.
 
-Constants: `HARDWARE_VERSION` (`"EMULATOR"`), `FIRMWARE_VERSION` (`"0.8.12-emulator"`), `GIT_TAG`, `SE_REVISION`
+`stay_awake()` is false on every VM start, and `battery_level()` and
+`battery_voltage()` return floats (`85.0`), as on the device.
+
+Constants: `HARDWARE_VERSION` (`"halo"`, the device's value), `FIRMWARE_VERSION` (`"0.8.12-emulator"`), `GIT_TAG` (`"emulator"`). To tell the emulator from a device, test `frame.GIT_TAG == "emulator"`. The Secure Enclave revision is read with `frame.get_se_revision()` (`"0.0.0"` here); the firmware no longer sets a `frame.SE_REVISION` constant.
 
 ### Time — `frame.time.*`
 `utc`, `zone`, `date`
+
+Until the app sets the clock with `utc(timestamp)`, `utc()` is the time since
+the emulator was created (so `date()` is in 1970), as a device reports uptime
+until it is given the time.
 
 ### File — `frame.file.*`
 `open`, `remove`, `remove_all`, `rename`, `listdir`, `mkdir`

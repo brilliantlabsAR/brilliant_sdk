@@ -14,6 +14,7 @@ import threading
 from collections import deque
 from typing import Any, Callable
 
+from halo_emulator.stubs import _lua
 from halo_emulator.stubs._lua import (
     check_integer,
     _str_to_number,
@@ -71,7 +72,7 @@ def _check_string(value: Any, arg: int, func: str) -> str:
         return value
     if is_number(value):
         return str(value)
-    got = "no value" if value is None else lua_typename(value)
+    got = _lua.got_name(value, arg)
     raise TypeError(
         f"bad argument #{arg} to '{func}' (string expected, got {got})"
     )
@@ -288,8 +289,7 @@ class AncsStub:
     # ---- called from Lua ----
 
     def _set_callback(self, name: str, func: Any) -> None:
-        if func is not None and not callable(func):
-            raise ValueError("expected function or nil")
+        _lua.check_callback(func)
         with self._lock:
             self._callbacks[name] = func
 

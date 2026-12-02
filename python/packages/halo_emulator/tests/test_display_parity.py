@@ -3,6 +3,8 @@ canvas.c / lua_display.c. Pixel counts are those of the firmware's
 algorithms."""
 from __future__ import annotations
 
+import re
+
 import pytest
 
 WHITE = 0xFFFFFF
@@ -15,7 +17,10 @@ def lua(emulator):
 
 
 def err(lua, call: str) -> str:
-    return lua(f"local ok, e = pcall(function() {call} end) assert(not ok) return e")
+    # A stub error carries the caller's position, as luaL_error gives it;
+    # the tests compare the message
+    e = lua(f"local ok, e = pcall(function() {call} end) assert(not ok) return e")
+    return re.sub(r'^\[string "[^"]*"\]:\d+: ', "", e) if isinstance(e, str) else e
 
 
 def lit(emulator) -> set[tuple[int, int]]:

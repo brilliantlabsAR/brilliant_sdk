@@ -120,8 +120,14 @@ class HaloEmulator:
         # A VM start drops every callback registered by the previous VM
         for stub in (self._button, self._imu, self._bluetooth,
                      self._compression, self._microphone, self._camera,
-                     self._ancs):
+                     self._ancs, self._system, self._speaker):
             stub.reset()
+        # Bluetooth data, button presses and taps that arrived for the
+        # previous VM are flushed, as on firmware (and so is a stop() meant
+        # for a script that had already ended)
+        for event in self._event_queue.drain():
+            if event.type == "ancs":
+                self._event_queue.put(event)
         self._system._interrupt = None
         self._lua = build_lua_runtime(
             display=self._display,
@@ -356,6 +362,27 @@ class HaloEmulator:
         The default is a frame that never arrived. Firmware reports the
         stages ``"stream-start"`` and ``"dequeue"`` this way."""
         self._camera.fail_next_capture(stage, err)
+
+    def set_bluetooth_connected(self, connected: bool = True) -> None:
+        """Set what frame.bluetooth.is_connected() reports. While
+        disconnected, frame.bluetooth.send() raises "not connected"."""
+        self._bluetooth._connected = bool(connected)
+
+    def set_le_audio_active(
+        self, *, speaker: bool | None = None, mic: bool | None = None
+    ) -> None:
+        """Play a phone streaming LE Audio to the speaker and/or from the
+        microphone. An active direction is reported by
+        frame.bluetooth.le_audio() and frame.microphone.status(), and
+        frame.speaker.start{} / frame.microphone.start{} fail as they do on
+        the device. None leaves a direction as it is."""
+        if speaker is not None:
+            self._bluetooth._le_speaker_active = bool(speaker)
+        if mic is not None:
+            self._bluetooth._le_mic_active = bool(mic)
+            if mic and self._microphone._streaming:
+                self._microphone.stop()
+                self._microphone._taken_over = True
 
     def set_battery_level(self, level: int) -> None:
         self._system._battery_level = int(level)

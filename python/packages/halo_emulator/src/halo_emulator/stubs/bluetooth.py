@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
+from halo_emulator.stubs import _lua
 from halo_emulator.stubs._lua import is_table
 
 from halo_emulator.stubs.system import call_protected
@@ -21,6 +22,9 @@ class BluetoothStub:
         # LE Audio: whether a phone may open each direction (until reboot)
         self._le_audio_speaker: bool = True
         self._le_audio_mic: bool = True
+        # Whether a phone is streaming each direction right now (test hook)
+        self._le_speaker_active: bool = False
+        self._le_mic_active: bool = False
 
     # ---- called from Lua ----
 
@@ -33,30 +37,33 @@ class BluetoothStub:
     def max_length(self) -> int:
         return self._max_len
 
-    def send(self, data: object) -> None:
+    def send(self, data: object = None) -> None:
         """Called by Lua to send data to the host. Captured for test inspection."""
-        if isinstance(data, (bytes, bytearray)):
-            raw = bytes(data)
-        else:
-            raw = str(data).encode("latin-1")
-        if not raw:
-            return  # firmware: an empty string transmits nothing (still succeeds)
-        self._sent.append(raw)
-        for listener in self._send_listeners:
-            listener(raw)
+        data = _lua.check_string(data, 1, "send")
+        raw = data if isinstance(data, bytes) else data.encode("latin-1")
+        if not self._connected:
+            raise RuntimeError("not connected")
+        # One notification per max_length() bytes; an empty string
+        # transmits nothing (and still succeeds)
+        for i in range(0, len(raw), self._max_len):
+            chunk = raw[i: i + self._max_len]
+            self._sent.append(chunk)
+            for listener in self._send_listeners:
+                listener(chunk)
 
     def add_send_listener(self, listener: Callable[[bytes], None]) -> None:
         """Register a callback invoked (from the Lua thread) on every send."""
         self._send_listeners.append(listener)
 
-    def receive_callback(self, func: Callable | None) -> None:
+    def receive_callback(self, func: Callable | None = None) -> None:
         """Called by Lua to register its incoming-data handler."""
+        _lua.check_callback(func)
         self._receive_cb = func
 
     def receive_buffer_size(self, size: object = None) -> int:
         """Get or set the data receive queue size (firmware range 1024-65536)."""
         if size is not None:
-            size = int(size)
+            size = _lua.check_integer(size, 1, "receive_buffer_size")
             if not 1024 <= size <= 65536:
                 raise ValueError("size must be between 1024 and 65536 bytes")
             self._receive_buffer_size = size
@@ -66,12 +73,13 @@ class BluetoothStub:
         """Get the connection interval, or request one (granted at once here)."""
         if ms is None:
             return self._interval_ms if self._connected else None
-        ms = float(ms)
+        ms = float(_lua.check_number(ms, 1, "connection_interval"))
         if not 7.5 <= ms <= 1000:  # NaN fails too
             raise ValueError("interval must be between 7.5 and 1000 ms")
         if not self._connected:
             raise RuntimeError("not connected")
-        self._interval_ms = ms
+        # Held in 1.25 ms units, as the link layer does
+        self._interval_ms = int(ms / 1.25 + 0.5) * 1.25
         return None
 
     def le_audio(self, arg: Any = None) -> Any:
@@ -98,8 +106,8 @@ class BluetoothStub:
         t = self._runtime.table()
         t["speaker"] = self._le_audio_speaker
         t["mic"] = self._le_audio_mic
-        t["speaker_active"] = False
-        t["mic_active"] = False
+        t["speaker_active"] = self._le_speaker_active
+        t["mic_active"] = self._le_mic_active
         return t
 
     # ---- called from Python (event dispatch) ----
@@ -112,8 +120,10 @@ class BluetoothStub:
             call_protected("Bluetooth", self._receive_cb, lua_str)
 
     def reset(self) -> None:
-        """VM start: the firmware drops the receive callback."""
+        """VM start: the firmware drops the receive callback and puts the
+        receive buffer back to its default size."""
         self._receive_cb = None
+        self._receive_buffer_size = 4096
 
     # ---- test observation API ----
 

@@ -1,6 +1,8 @@
 """frame.file and require(), against Halo firmware's lua_file.c."""
 from __future__ import annotations
 
+import re
+
 import pytest
 
 
@@ -11,7 +13,10 @@ def lua(emulator):
 
 
 def err(lua, call: str) -> str:
-    return lua(f"local ok, e = pcall(function() {call} end) assert(not ok) return e")
+    # A stub error carries the caller's position, as luaL_error gives it;
+    # the tests compare the message
+    e = lua(f"local ok, e = pcall(function() {call} end) assert(not ok) return e")
+    return re.sub(r'^\[string "[^"]*"\]:\d+: ', "", e) if isinstance(e, str) else e
 
 
 def write(lua, name: str, data: str) -> None:
@@ -190,7 +195,7 @@ def test_methods_check_their_receiver(lua):
 
 def test_names_must_be_strings(lua):
     assert err(lua, "frame.file.open(nil, 'w')") == (
-        "bad argument #1 to 'open' (string expected, got no value)"
+        "bad argument #1 to 'open' (string expected, got nil)"
     )
     assert err(lua, "frame.file.mkdir({})") == (
         "bad argument #1 to 'mkdir' (string expected, got table)"

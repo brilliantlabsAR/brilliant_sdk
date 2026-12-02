@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from halo_emulator.stubs import _lua
 from halo_emulator.stubs._lua import check_table, is_table, opt_integer
 
 # frame.speaker.stats() counters, in firmware order. The emulator plays no
@@ -46,58 +47,70 @@ class SpeakerStub:
         self._invert_right: bool = False
         self._le_budget: int = _LE_AUDIO_BUDGET
         self._le_gain: int = _LE_AUDIO_GAIN
+        self._sound: Any = None  # SoundStub, set by build_lua_runtime
+        self._bluetooth: Any = None  # BluetoothStub, likewise
+
+    def reset(self) -> None:
+        """VM start: the firmware stops the stream."""
+        self._streaming = False
+        self._format = None
 
     def start(self, cfg: Any = None) -> None:
         # start() while streaming is a legal stop-and-reconfigure on firmware
         if not is_table(cfg):
             raise ValueError("Expected a configuration table")
 
-        def opt(name: str, default: Any) -> Any:
-            try:
-                val = getattr(cfg, name)
-            except AttributeError:
-                return default
-            return default if val is None else val
+        def opt(name: str, default: int) -> int:
+            # lua_isnumber ? lua_tointeger : default
+            return opt_integer(cfg[name], default)
 
         # Firmware treats any encoder other than "lc3" as pcm — no validation
-        use_lc3 = str(opt("encoder", "pcm")) == "lc3"
+        use_lc3 = cfg["encoder"] in ("lc3", b"lc3")
 
-        sample_rate = int(opt("sample_rate", 8000))
+        sample_rate = opt("sample_rate", 8000)
         if sample_rate not in (8000, 16000):
             raise ValueError("Sample rate must be 8000 or 16000")
 
-        channels = int(opt("channels", 1))
+        channels = opt("channels", 1)
         if channels not in (1, 2):
             raise ValueError("Channels must be 1 or 2")
 
-        bit_depth = int(opt("bit_depth", 16))
+        bit_depth = opt("bit_depth", 16)
         if bit_depth != 16:
             raise ValueError("Bit depth must be 16")
 
         duration = bitrate = 0
         if use_lc3:
-            duration = int(opt("duration", 1000))
+            duration = opt("duration", 1000)
             if duration not in (750, 1000):
                 raise ValueError("LC3 duration must be 750 or 1000")
-            bitrate = int(opt("bitrate", 16000))
+            bitrate = opt("bitrate", 16000)
             if bitrate % 8000 != 0 or bitrate > 96000:
                 raise ValueError("Bitrate must be multiple of 8000 and <= 96000")
 
-        volume = int(opt("volume", 50))
+        volume = opt("volume", 50)
         if not 0 <= volume <= 100:
             raise ValueError("Volume must be 0-100")
 
-        gain = int(opt("gain", 0))
+        gain = opt("gain", 0)
         if not 0 <= gain <= 12:
             raise ValueError("Gain must be 0-12 dB")
 
-        budget = int(opt("budget", 0))
+        budget = opt("budget", 0)
         if budget != 0 and not 10 <= budget <= 100:
             raise ValueError("Budget must be 10-100")
 
         # A start on a running stream with the same format and budget only
         # updates volume and gain; anything else (re)starts the stream
         fmt = (use_lc3, sample_rate, channels, duration, bitrate, budget)
+        if not self._streaming and (
+            (self._sound is not None and self._sound.is_playing())
+            or (self._bluetooth is not None
+                and self._bluetooth._le_speaker_active)
+        ):
+            raise RuntimeError(
+                "Failed to initialize speaker (may be occupied by LE Audio)"
+            )
         if self._streaming and fmt == self._format:
             self._stats["updates"] += 1
         else:
@@ -113,8 +126,7 @@ class SpeakerStub:
         self._streaming = True
 
     def play(self, data: Any = None) -> None:
-        if not isinstance(data, (str, bytes)):
-            raise ValueError("Expected audio data as a string")
+        data = _lua.check_string(data, 1, "play")
         if not self._streaming:
             raise ValueError("Speaker not started")
         # empty data returns cleanly on firmware; audio itself is not emulated
@@ -132,12 +144,12 @@ class SpeakerStub:
         else:
             self._stats["pcm_bytes"] += size
 
-    def volume(self, val: int | None = None) -> int | None:
-        if val is None:
+    def volume(self, val: Any = None) -> int | None:
+        if _lua.nargs() == 0:
             return self._volume
         if not self._streaming:
             raise ValueError("Speaker not initialized")
-        val = int(val)
+        val = _lua.check_integer(val, 1, "volume")
         if not 0 <= val <= 100:
             raise ValueError("Volume must be 0-100")
         self._volume = val
@@ -182,7 +194,7 @@ class SpeakerStub:
     def le_audio(self, cfg: Any = None) -> Any:
         """frame.speaker.le_audio([{budget=, gain=}]) — firmware 0.8.20.
         A field left out goes back to its build default."""
-        if cfg is not None:
+        if _lua.nargs() > 0:
             check_table(cfg, 1, "le_audio")
             # -1 (and a field left out) means "the build default"
             budget = opt_integer(cfg["budget"], -1)

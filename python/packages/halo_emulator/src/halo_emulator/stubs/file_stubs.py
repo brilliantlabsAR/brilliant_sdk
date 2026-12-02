@@ -13,6 +13,7 @@ import shutil
 from pathlib import Path
 from typing import Any, Callable
 
+from halo_emulator.stubs import _lua
 from halo_emulator.stubs._lua import is_number, lua_typename, to_integer
 
 
@@ -65,7 +66,7 @@ def _check_string(value: Any, arg: int, func: str) -> str:
         return value
     if is_number(value):
         return repr(value) if isinstance(value, float) else str(value)
-    got = "no value" if value is None else lua_typename(value)
+    got = _lua.got_name(value, arg)
     raise TypeError(
         f"bad argument #{arg} to '{func}' (string expected, got {got})"
     )

@@ -2,6 +2,8 @@
 microphone gain model."""
 from __future__ import annotations
 
+import re
+
 import pytest
 
 
@@ -13,7 +15,10 @@ def lua(emulator):
 
 def err(lua, call: str) -> str:
     """The error string a frame.* call raises."""
-    return lua(f"local ok, e = pcall(function() {call} end) assert(not ok) return e")
+    # A stub error carries the caller's position, as luaL_error gives it;
+    # the tests compare the message
+    e = lua(f"local ok, e = pcall(function() {call} end) assert(not ok) return e")
+    return re.sub(r'^\[string "[^"]*"\]:\d+: ', "", e) if isinstance(e, str) else e
 
 
 # ------------------------------------------------------------ bluetooth.le_audio

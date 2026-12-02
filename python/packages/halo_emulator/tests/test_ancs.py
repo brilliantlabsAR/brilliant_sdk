@@ -1,6 +1,8 @@
 """frame.ancs against Halo firmware lua_ancs.c. The test plays the phone."""
 from __future__ import annotations
 
+import re
+
 import pytest
 
 # Collects everything the callbacks receive into the global LOG
@@ -26,7 +28,10 @@ def pump(lua):
 
 
 def err(lua, call: str) -> str:
-    return lua(f"local ok, e = pcall(function() {call} end) assert(not ok) return e")
+    # A stub error carries the caller's position, as luaL_error gives it;
+    # the tests compare the message
+    e = lua(f"local ok, e = pcall(function() {call} end) assert(not ok) return e")
+    return re.sub(r'^\[string "[^"]*"\]:\d+: ', "", e) if isinstance(e, str) else e
 
 
 def test_surface_and_idle_state(lua):

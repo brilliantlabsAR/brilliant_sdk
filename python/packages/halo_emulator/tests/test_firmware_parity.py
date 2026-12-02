@@ -278,9 +278,14 @@ def test_tap_config_defaults_and_update(emulator):
     assert emulator.execute_lua("return frame.imu.tap_config().threshold") == 200
     assert emulator.execute_lua("return frame.imu.tap_config().mode") == "normal"
     assert emulator.execute_lua("return frame.imu.tap_config().axis") == "z"
+    # The setter returns nothing; read the value back with the getter
     assert emulator.execute_lua(
-        "return frame.imu.tap_config({threshold=500}).threshold"
-    ) == 500
+        "return select('#', frame.imu.tap_config({threshold=500}))"
+    ) <= 1
+    assert emulator.execute_lua(
+        "return frame.imu.tap_config({threshold=500})"
+    ) is None
+    assert emulator.execute_lua("return frame.imu.tap_config().threshold") == 500
     with pytest.raises(Exception):
         emulator.execute_lua("frame.imu.tap_config({threshold=2000})")
     with pytest.raises(Exception):

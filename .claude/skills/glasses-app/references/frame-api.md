@@ -7,8 +7,9 @@ Halo-vs-Frame differences table) and
 https://docs.brilliant.xyz/frame/frame-sdk-lua/ (Frame). The most complete
 in-repo source is `python/packages/halo_emulator/README.md`.
 
-Identify the device: `frame.HARDWARE_VERSION` → `'Frame'`, `'halo'`, or
-`'EMULATOR'`. Also: `FIRMWARE_VERSION`, `GIT_TAG`, `frame.battery_level()`.
+Identify the device: `frame.HARDWARE_VERSION` → `'Frame'` or `'halo'` (the
+Halo emulator also reports `'halo'`; its `GIT_TAG` is `'emulator'`). Also:
+`FIRMWARE_VERSION`, `GIT_TAG`, `frame.battery_level()`.
 
 ## System & power
 `frame.sleep(s)` (no arg = deep sleep), `frame.standby([s])` (Halo: resumes in
