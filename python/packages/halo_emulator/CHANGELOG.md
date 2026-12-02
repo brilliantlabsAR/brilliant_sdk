@@ -48,6 +48,27 @@
 
 ### Fixed
 
+* `frame.display` draws with ports of the firmware's routines, so shapes
+  light the pixels they do on the device:
+  * `polygon()` fills only a triangle; four or more points are an outline
+    (they were filled) and two points are a segment
+  * a filled `circle()` uses the firmware's spans (it was a few rim pixels
+    larger); a zero or negative radius draws one pixel (it raised)
+  * the outline of a `rect()` that runs off screen follows the screen edge
+  * diagonal `line()`s use the firmware's Bresenham walk and its clipping
+    of off-screen endpoints
+  * `bitmap()` format 0 (RGB888) ignores `x_scale`/`y_scale`, as firmware
+    does; scale factors above 256 and widths outside 1-32767 are errors;
+    `palette_offset` may be `nil`
+  * `filled` follows Lua truthiness (`0` is true)
+* `frame.display` integer arguments reject a float with a fractional part
+  ("number has no integer representation"), as firmware does. They were
+  truncated, so `x = w / 2` worked only in the emulator
+* `frame.display.power_save()` returns `true` until `power_save(false)` is
+  called, as on a freshly booted device (it started `false`)
+* `frame.display.set_pan()` stores the values as given (as int8) instead of
+  clamping to ±50; `text()` stops at an embedded NUL and wraps the glyph
+  advance at 8 bits
 * `frame.file` follows firmware's file module:
   * files are binary, and `f:read()` returns the line without its trailing
     newline (it kept the newline and translated `\r\n`)

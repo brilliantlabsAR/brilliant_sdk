@@ -6,11 +6,21 @@ Dogica GFX fonts, 1-based coordinates low-clamped to 1.
 """
 from __future__ import annotations
 
+import math
 import threading
 from typing import Sequence
 
 import numpy as np
 from PIL import Image, ImageDraw
+
+from halo_emulator.stubs._lua import (
+    check_integer,
+    check_table,
+    is_number,
+    lua_typename,
+    to_integer,
+    truthy,
+)
 
 from halo_emulator.gfx_fonts import FONT_LIST, GfxFont
 
@@ -112,8 +122,42 @@ def _unpack_4bit(data: bytes) -> list[int]:
 
 def _low_clamp(v: int) -> int:
     """Firmware clamps 1-based coordinates low to 1 (no high clamp)."""
-    v = int(v)
     return 1 if v < 1 else v
+
+
+def _clip_round(v: float, limit: int) -> int:
+    i = math.floor(v + 0.5)
+    return 0 if i < 0 else (limit - 1 if i > limit - 1 else i)
+
+
+def _clip_line(
+    x0: int, y0: int, x1: int, y1: int
+) -> tuple[int, int, int, int] | None:
+    """canvas.c clip_line_to_screen: Liang-Barsky clip of a segment to the
+    panel, endpoints rounded to pixels. None if nothing is visible."""
+    dx, dy = float(x1 - x0), float(y1 - y0)
+    p = (-dx, dx, -dy, dy)
+    q = (x0 + 0.5, WIDTH - 0.5 - x0, y0 + 0.5, HEIGHT - 0.5 - y0)
+    t0, t1 = 0.0, 1.0
+    for pi, qi in zip(p, q):
+        if pi == 0.0:
+            if qi < 0.0:
+                return None
+            continue
+        t = qi / pi
+        if pi < 0.0:
+            if t > t1:
+                return None
+            t0 = max(t0, t)
+        else:
+            if t < t0:
+                return None
+            t1 = min(t1, t)
+    return (
+        _clip_round(x0 + t0 * dx, WIDTH), _clip_round(y0 + t0 * dy, HEIGHT),
+        _clip_round(x0 + t1 * dx, WIDTH), _clip_round(y0 + t1 * dy, HEIGHT),
+    )
+
 
 
 class DisplayBuffer:
@@ -131,7 +175,9 @@ class DisplayBuffer:
         self._brightness_percent: int = 50
         self._pan_x: int = 0
         self._pan_y: int = 0
-        self._suspended: bool = False  # power_save state
+        # power_save state. The panel is suspended after the boot splash,
+        # so a freshly booted device reports true until power_save(false)
+        self._suspended: bool = True
         self._font_id: int = 0  # Dogica
         self._font_mult: int = 1  # (size/8) * scale
         self._runtime = None  # lupa runtime, set by build_lua_runtime
@@ -187,61 +233,205 @@ class DisplayBuffer:
 
     # ------------------------------------------------------------------ primitives
 
-    def set_pixel(self, x: int, y: int, color: int) -> None:
-        rgb = _rgb_from_int(int(color))
-        px, py = _low_clamp(x) - 1, _low_clamp(y) - 1
-        if px < WIDTH and py < HEIGHT:
-            self._display.putpixel((px, py), rgb + (255,))
+    # Ports of the firmware's canvas.c, on 0-based panel coordinates, so
+    # that shapes light exactly the pixels they do on the device.
 
-    def line(self, x0: int, y0: int, x1: int, y1: int, color: int) -> None:
-        rgb = _rgb_from_int(int(color))
-        self._draw.line(
-            [(_low_clamp(x0) - 1, _low_clamp(y0) - 1), (_low_clamp(x1) - 1, _low_clamp(y1) - 1)],
-            fill=rgb + (255,),
-        )
+    def _plot(self, x: int, y: int, fill: tuple) -> None:
+        if 0 <= x < WIDTH and 0 <= y < HEIGHT:
+            self._display.putpixel((x, y), fill)
 
-    def rect(self, x: int, y: int, w: int, h: int, color: int, filled: bool = False) -> None:
-        rgb = _rgb_from_int(int(color))
-        w, h = int(w), int(h)
+    def _canvas_line(self, x0: int, y0: int, x1: int, y1: int, fill: tuple) -> None:
+        if y0 == y1:
+            if x0 > x1:
+                x0, x1 = x1, x0
+            x0, x1 = max(x0, 0), min(x1, WIDTH - 1)
+            if 0 <= y0 < HEIGHT and x0 <= x1:
+                self._draw.rectangle([x0, y0, x1, y0], fill=fill)
+            return
+        if x0 == x1:
+            if y0 > y1:
+                y0, y1 = y1, y0
+            y0, y1 = max(y0, 0), min(y1, HEIGHT - 1)
+            if 0 <= x0 < WIDTH and y0 <= y1:
+                self._draw.rectangle([x0, y0, x0, y1], fill=fill)
+            return
+        clipped = _clip_line(x0, y0, x1, y1)
+        if clipped is None:
+            return
+        x0, y0, x1, y1 = clipped
+        dx, dy = abs(x1 - x0), abs(y1 - y0)
+        sx = 1 if x0 < x1 else -1
+        sy = 1 if y0 < y1 else -1
+        err = dx - dy
+        while True:
+            self._plot(x0, y0, fill)
+            if x0 == x1 and y0 == y1:
+                break
+            e2 = 2 * err
+            if e2 > -dy:
+                err -= dy
+                x0 += sx
+            if e2 < dx:
+                err += dx
+                y0 += sy
+
+    def _canvas_rect(
+        self, x: int, y: int, w: int, h: int, fill: tuple, filled: bool
+    ) -> None:
         if w <= 0 or h <= 0:
             return
-        x0, y0 = _low_clamp(x) - 1, _low_clamp(y) - 1
-        x1, y1 = x0 + w - 1, y0 + h - 1
+        x_end, y_end = x + w - 1, y + h - 1
+        # Clamped to the panel first, so the outline of a rectangle that
+        # runs off screen is drawn along the screen edge
+        x, y = max(x, 0), max(y, 0)
+        x_end, y_end = min(x_end, WIDTH - 1), min(y_end, HEIGHT - 1)
+        if x_end < x or y_end < y:
+            return
         if filled:
-            self._draw.rectangle([x0, y0, x1, y1], fill=rgb + (255,))
+            self._draw.rectangle([x, y, x_end, y_end], fill=fill)
         else:
-            self._draw.rectangle([x0, y0, x1, y1], outline=rgb + (255,))
+            self._canvas_line(x, y, x_end, y, fill)
+            self._canvas_line(x, y_end, x_end, y_end, fill)
+            self._canvas_line(x, y, x, y_end, fill)
+            self._canvas_line(x_end, y, x_end, y_end, fill)
 
-    def circle(self, cx: int, cy: int, r: int, color: int, filled: bool = False) -> None:
-        rgb = _rgb_from_int(int(color))
-        cx0, cy0 = _low_clamp(cx) - 1, _low_clamp(cy) - 1
-        r = int(r)
-        bbox = [cx0 - r, cy0 - r, cx0 + r, cy0 + r]
+    def _canvas_circle(
+        self, cx: int, cy: int, r: int, fill: tuple, filled: bool
+    ) -> None:
+        if r <= 0:
+            self._plot(cx, cy, fill)
+            return
+        if cx + r < 0 or cx - r >= WIDTH or cy + r < 0 or cy - r >= HEIGHT:
+            return
+        ty_start, ty_end = max(cy - r, 0), min(cy + r, HEIGHT - 1)
         if filled:
-            self._draw.ellipse(bbox, fill=rgb + (255,))
-        else:
-            self._draw.ellipse(bbox, outline=rgb + (255,))
+            for ty in range(ty_start, ty_end + 1):
+                chord = math.isqrt(r * r - (ty - cy) ** 2)
+                start_x, end_x = max(cx - chord, 0), min(cx + chord, WIDTH - 1)
+                if start_x <= end_x:
+                    self._canvas_line(start_x, ty, end_x, ty, fill)
+            return
+        if r <= 4 * (WIDTH + HEIGHT):
+            # Midpoint algorithm
+            x, y, d = 0, r, 3 - 2 * r
+            while y >= x:
+                for px, py in (
+                    (cx + x, cy + y), (cx - x, cy + y),
+                    (cx + x, cy - y), (cx - x, cy - y),
+                    (cx + y, cy + x), (cx - y, cy + x),
+                    (cx + y, cy - x), (cx - y, cy - x),
+                ):
+                    self._plot(px, py, fill)
+                if d < 0:
+                    d += 4 * x + 6
+                else:
+                    d += 4 * (x - y) + 10
+                    y -= 1
+                x += 1
+            return
+        # Very large outline: only where it crosses the visible rows/columns
+        for ty in range(ty_start, ty_end + 1):
+            half = int(math.sqrt(r * r - (ty - cy) ** 2) + 0.5)
+            self._plot(cx - half, ty, fill)
+            self._plot(cx + half, ty, fill)
+        for tx in range(max(cx - r, 0), min(cx + r, WIDTH - 1) + 1):
+            half = int(math.sqrt(r * r - (tx - cx) ** 2) + 0.5)
+            self._plot(tx, cy - half, fill)
+            self._plot(tx, cy + half, fill)
 
-    def polygon(self, points: object, color: int) -> None:
-        """Draw a filled polygon.
+    def _canvas_polygon(self, pts: list[tuple[int, int]], fill: tuple) -> None:
+        count = len(pts)
+        if count < 2:
+            return
+        if count == 2:
+            self._canvas_line(*pts[0], *pts[1], fill)
+            return
+        if count > 3:
+            # Only a triangle is filled; anything larger is an outline
+            for i in range(count):
+                self._canvas_line(*pts[i], *pts[(i + 1) % count], fill)
+            return
+        top, mid, bot = sorted(pts, key=lambda p: p[1])
+        min_y, max_y = top[1], bot[1]
+        if min_y >= HEIGHT or max_y < 0:
+            return
+        min_y, max_y = max(min_y, 0), min(max_y, HEIGHT - 1)
+        slope_top = (mid[0] - top[0]) / (mid[1] - top[1]) if mid[1] != top[1] else 0.0
+        slope_bot = (bot[0] - mid[0]) / (bot[1] - mid[1]) if bot[1] != mid[1] else 0.0
+        if bot[1] == top[1]:
+            # firmware divides by zero here (flat triangle): one scanline
+            # from the first vertex to itself
+            slope_right = 0.0
+        else:
+            slope_right = (bot[0] - top[0]) / (bot[1] - top[1])
+        for y in range(min_y, max_y + 1):
+            if mid[1] < y <= bot[1]:
+                x_left = mid[0] + slope_bot * (y - mid[1])
+            else:
+                x_left = top[0] + slope_top * (y - top[1])
+            x_right = top[0] + slope_right * (y - top[1])
+            if x_left > x_right:
+                x_left, x_right = x_right, x_left
+            start_x, end_x = max(int(x_left), 0), min(int(x_right), WIDTH - 1)
+            if start_x <= end_x:
+                self._canvas_line(start_x, y, end_x, y, fill)
+
+    def set_pixel(self, x: int, y: int = None, color: int = None) -> None:
+        px = _low_clamp(check_integer(x, 1, "set_pixel")) - 1
+        py = _low_clamp(check_integer(y, 2, "set_pixel")) - 1
+        rgb = _rgb_from_int(check_integer(color, 3, "set_pixel"))
+        self._plot(px, py, rgb + (255,))
+
+    def line(
+        self, x0: int, y0: int = None, x1: int = None, y1: int = None,
+        color: int = None,
+    ) -> None:
+        c = [
+            _low_clamp(check_integer(v, i, "line")) - 1
+            for i, v in enumerate((x0, y0, x1, y1), start=1)
+        ]
+        rgb = _rgb_from_int(check_integer(color, 5, "line"))
+        self._canvas_line(*c, rgb + (255,))
+
+    def rect(
+        self, x: int, y: int = None, w: int = None, h: int = None,
+        color: int = None, filled: object = False,
+    ) -> None:
+        x0 = _low_clamp(check_integer(x, 1, "rect")) - 1
+        y0 = _low_clamp(check_integer(y, 2, "rect")) - 1
+        w = check_integer(w, 3, "rect")
+        h = check_integer(h, 4, "rect")
+        rgb = _rgb_from_int(check_integer(color, 5, "rect"))
+        self._canvas_rect(x0, y0, w, h, rgb + (255,), truthy(filled))
+
+    def circle(
+        self, cx: int, cy: int = None, r: int = None, color: int = None,
+        filled: object = False,
+    ) -> None:
+        cx0 = _low_clamp(check_integer(cx, 1, "circle")) - 1
+        cy0 = _low_clamp(check_integer(cy, 2, "circle")) - 1
+        r = check_integer(r, 3, "circle")
+        rgb = _rgb_from_int(check_integer(color, 4, "circle"))
+        self._canvas_circle(cx0, cy0, r, rgb + (255,), truthy(filled))
+
+    def polygon(self, points: object, color: int = None) -> None:
+        """Draw a polygon: a triangle is filled, two points are a segment,
+        and four or more points are an outline (as on firmware).
 
         `points` is a flat Lua table of alternating x, y coordinates:
         ``{x1, y1, x2, y2, x3, y3, ...}`` (1-based).
         """
-        rgb = _rgb_from_int(int(color))
-        try:
-            flat = [int(v) for v in points.values()]  # type: ignore[union-attr]
-        except AttributeError:
-            flat = [int(v) for v in points]  # type: ignore[arg-type]
-        if len(flat) > 64:
+        if isinstance(points, (list, tuple)):
+            values = list(points)
+        else:
+            check_table(points, 1, "polygon")
+            values = [points[i] for i in range(1, len(points) + 1)]  # type: ignore[index]
+        rgb = _rgb_from_int(check_integer(color, 2, "polygon"))
+        if len(values) > 64:
             raise ValueError("too many polygon points (max 64)")
-        # Pair up into 0-based (x, y) tuples
-        coords = [
-            (_low_clamp(flat[i]) - 1, _low_clamp(flat[i + 1]) - 1)
-            for i in range(0, len(flat) - 1, 2)
-        ]
-        if len(coords) >= 2:
-            self._draw.polygon(coords, fill=rgb + (255,))
+        flat = [_low_clamp(check_integer(v, 1, "polygon")) - 1 for v in values]
+        coords = [(flat[i], flat[i + 1]) for i in range(0, len(flat) - 1, 2)]
+        self._canvas_polygon(coords, rgb + (255,))
 
     # ------------------------------------------------------------------ text / font
 
@@ -329,22 +519,40 @@ class DisplayBuffer:
                 else:
                     rect_fill(x + (xo + xx - hpc) * mult, y + (yo + yy) * mult,
                               mult * hpc, mult)
-        return glyph.x_advance * mult
+        # firmware keeps the advance in a uint8_t
+        return (glyph.x_advance * mult) & 0xFF
 
-    def text(self, txt: str, x: int, y: int, color: int = 0xFFFFFF) -> None:
-        rgb = _rgb_from_int(int(color))
+    def text(
+        self, txt: str, x: int = None, y: int = None, color: int = None
+    ) -> None:
+        if is_number(txt):
+            txt = str(txt)
+        if isinstance(txt, bytes):
+            txt = txt.decode("latin-1")
+        if not isinstance(txt, str):
+            got = "no value" if txt is None else lua_typename(txt)
+            raise TypeError(
+                f"bad argument #1 to 'text' (string expected, got {got})"
+            )
+        px = _low_clamp(check_integer(x, 2, "text")) - 1
+        py = _low_clamp(check_integer(y, 3, "text")) - 1
+        rgb = _rgb_from_int(
+            0xFFFFFF if color is None else check_integer(color, 4, "text")
+        )
         font = FONT_LIST[self._font_id][1]
-        px, py = _low_clamp(x) - 1, _low_clamp(y) - 1
-        for ch in str(txt):
+        # A C string: drawing stops at an embedded NUL
+        for ch in txt.split("\0", 1)[0]:
             px += self._draw_gfx_char(font, self._font_mult, ord(ch), px, py, rgb)
 
-    def char(self, codepoint: int, x: int, y: int, color: int) -> None:
-        rgb = _rgb_from_int(int(color))
+    def char(
+        self, codepoint: int, x: int = None, y: int = None, color: int = None
+    ) -> None:
+        codepoint = check_integer(codepoint, 1, "char")
+        px = _low_clamp(check_integer(x, 2, "char")) - 1
+        py = _low_clamp(check_integer(y, 3, "char")) - 1
+        rgb = _rgb_from_int(check_integer(color, 4, "char"))
         font = FONT_LIST[self._font_id][1]
-        self._draw_gfx_char(
-            font, self._font_mult, int(codepoint),
-            _low_clamp(x) - 1, _low_clamp(y) - 1, rgb,
-        )
+        self._draw_gfx_char(font, self._font_mult, codepoint, px, py, rgb)
 
     # ------------------------------------------------------------------ bitmap
 
@@ -369,16 +577,17 @@ class DisplayBuffer:
         custom_palette_data: bytes | None = None
 
         if opts is not None:
+            # lua_tointeger: a non-number is ignored, 2.5 becomes 0
             try:
                 xs = opts.x_scale  # type: ignore[union-attr]
-                if xs is not None:
-                    x_scale = int(xs)
+                if is_number(xs):
+                    x_scale = to_integer(xs)
             except AttributeError:
                 pass
             try:
                 ys = opts.y_scale  # type: ignore[union-attr]
-                if ys is not None:
-                    y_scale = int(ys)
+                if is_number(ys):
+                    y_scale = to_integer(ys)
             except AttributeError:
                 pass
             try:
@@ -393,33 +602,39 @@ class DisplayBuffer:
 
         if x_scale < 1 or y_scale < 1:
             raise ValueError("scale factors must be positive integers")
+        if x_scale > WIDTH or y_scale > HEIGHT:
+            raise ValueError("scale factors must not exceed the display size")
 
-        fmt = int(color_format)
+        fmt = check_integer(color_format, 4, "bitmap")
         if fmt not in (0, 2, 4, 16):
             raise ValueError(f"unsupported color format: {fmt}. Must be 0, 2, 4, or 16")
 
-        offset = int(palette_offset)
+        offset = (
+            0 if palette_offset is None
+            else check_integer(palette_offset, 5, "bitmap")
+        )
         if offset < 0 or offset > 15:
             raise ValueError("palette_offset must be between 0 and 15")
 
-        bx = _low_clamp(x) - 1
-        by = _low_clamp(y) - 1
-        w = int(width)
+        bx = _low_clamp(check_integer(x, 1, "bitmap")) - 1
+        by = _low_clamp(check_integer(y, 2, "bitmap")) - 1
+        w = check_integer(width, 3, "bitmap")
+        if w < 1 or w > 32767:
+            raise ValueError("width must be between 1 and 32767")
 
         if fmt == 0:
-            # RGB888: 3 bytes per pixel, no palette
+            # RGB888: 3 bytes per pixel, no palette. Drawn 1:1: firmware
+            # checks the scale options but does not apply them here
             num_pixels = len(raw) // 3
             h = num_pixels // w
             for row in range(h):
                 for col in range(w):
                     idx = (row * w + col) * 3
-                    r, g, b = raw[idx], raw[idx + 1], raw[idx + 2]
-                    for dy in range(y_scale):
-                        for dx in range(x_scale):
-                            px = bx + col * x_scale + dx
-                            py = by + row * y_scale + dy
-                            if 0 <= px < WIDTH and 0 <= py < HEIGHT:
-                                self._display.putpixel((px, py), (r, g, b, 255))
+                    px, py = bx + col, by + row
+                    if 0 <= px < WIDTH and 0 <= py < HEIGHT:
+                        self._display.putpixel(
+                            (px, py), (raw[idx], raw[idx + 1], raw[idx + 2], 255)
+                        )
             return
 
         # Palette-indexed: unpack pixels
@@ -495,9 +710,11 @@ class DisplayBuffer:
         self._brightness_percent = value
         return None
 
-    def set_pan(self, x: int, y: int) -> None:
-        self._pan_x = max(-50, min(50, int(x)))
-        self._pan_y = max(-50, min(50, int(y)))
+    def set_pan(self, x: int, y: int = None) -> None:
+        # Stored as int8 and read back as stored; only the panel driver
+        # limits the shift it applies (to +/-50)
+        self._pan_x = (check_integer(x, 1, "set_pan") + 128) % 256 - 128
+        self._pan_y = (check_integer(y, 2, "set_pan") + 128) % 256 - 128
 
     def get_pan(self) -> tuple[int, int]:
         return (self._pan_x, self._pan_y)

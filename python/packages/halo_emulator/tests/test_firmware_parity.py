@@ -135,6 +135,8 @@ def test_brightness_level_percent_mapping():
 
 def test_power_save_getter():
     d = DisplayBuffer()
+    assert d.power_save() is True  # suspended after boot, as on the device
+    d.power_save(False)
     assert d.power_save() is False
     d.power_save(True)
     assert d.power_save() is True
