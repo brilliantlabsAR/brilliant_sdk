@@ -128,6 +128,7 @@ def build_lua_runtime(
     system._microphone = microphone
     speaker._runtime = rt
     camera._runtime = rt
+    file_stub._runtime = rt
     bluetooth._runtime = rt
 
     g = rt.globals()
@@ -289,54 +290,63 @@ def build_lua_runtime(
     frame.display = disp_tbl
 
     # ---- final frame registration ----
-    _guard_table(rt, frame, system, rt.execute(_GUARD_LUA))
+    _wrap = rt.execute(_GUARD_LUA)
+    file_stub._guard = lambda fn: _wrap(_make_guard(fn, system))
+    _guard_table(rt, frame, system, _wrap)
     g.frame = frame
     # The firmware exposes the same table under both names
     g.halo = frame
 
-    # ---- require() override — load modules from sandbox_dir ----
-    # As on firmware: load and run the file on every call, returning the
-    # module's first result (nil if it returns nothing). Deliberately not
-    # memoised in package.loaded -- apps are started by require()-ing their
-    # main module, so a cache would stop a cleanly-exited app from being
-    # started again, and a module re-uploaded mid-session would keep running
-    # the old copy. A module required from two places is loaded twice.
+    # ---- require() — load modules from sandbox_dir, as firmware does ----
+    # The file is `<name>.lua` in the root of the filesystem, whatever dots
+    # the name has (`data.min` is `data.min.lua`), and it is loaded and run
+    # on every call: nothing is cached, so start_frame_app() can re-run an
+    # app that exited cleanly and a re-uploaded module takes effect at once.
+    # A module required from two places is loaded twice. There is no other
+    # search path and no standard-library fallback.
+    def _reraise_interrupt() -> None:
+        # A module that stopped or restarted the emulator must unwind, not
+        # be reported as a module error by the pcall in require()
+        if system._interrupt is not None:
+            raise system._interrupt
+
+    g._py_reraise_interrupt = _reraise_interrupt
     sandbox_path = str(sandbox_dir).replace("\\", "/")
     rt.execute(f"""
 local _sandbox_root = '{sandbox_path}'
-local _original_require = require
 local _io_open = io.open
+local _reraise_interrupt = _py_reraise_interrupt
+_py_reraise_interrupt = nil
 require = function(modname)
-    -- Try path-separated form first: data.min -> data/min.lua
-    local full_path = _sandbox_root .. '/' .. modname:gsub('%.', '/') .. '.lua'
-    local f = _io_open(full_path, 'r')
+    if type(modname) == 'number' then modname = tostring(modname) end
+    if type(modname) ~= 'string' then
+        error("bad argument #1 to 'require' (string expected, got "
+              .. (modname == nil and 'no value' or type(modname)) .. ")", 0)
+    end
+    local filename = modname .. '.lua'
+    local f = _io_open(_sandbox_root .. '/' .. filename, 'rb')
     if not f then
-        -- Fall back to literal-dot form: data.min -> data.min.lua
-        -- (used by upload_stdlua_libs and load_file which place files flat)
-        full_path = _sandbox_root .. '/' .. modname .. '.lua'
-        f = _io_open(full_path, 'r')
+        error('cannot open file: ' .. filename, 0)
     end
-    if f then
-        local src = f:read('*all')
-        f:close()
-        local chunk, err = load(src, modname, 't')
-        if chunk then
-            return (chunk())
-        else
-            error(err)
-        end
+    local src = f:read('a')
+    f:close()
+    local chunk, err = load(src, filename, 't')
+    if not chunk then
+        error("error loading module '" .. modname .. "': " .. tostring(err), 0)
     end
-    return _original_require(modname)
+    local ok, result = pcall(chunk)
+    if not ok then
+        _reraise_interrupt()
+        error("error executing module '" .. modname .. "': "
+              .. tostring(result), 0)
+    end
+    return result
 end
--- The firmware has no package library (no searchers, no path, and since
--- 0.8.12 no loaded cache), so an app that touches package.loaded errors on
--- the device. Hide lupa's stock table so the emulator errors the same way.
--- The stdlib fallback above keeps working: standard require() reads its
--- package table from an upvalue and the registry, not from this global.
+-- The firmware opens only base, coroutine, table, string, math, utf8 and
+-- debug: no package library (no searchers, no path, no loaded cache), no
+-- io and no os, and lupa's `python` bridge has no counterpart. An app that
+-- touches any of them fails on the device, so it must fail here too.
 package = nil
--- Nor does it open io or os, and lupa's `python` bridge has no counterpart:
--- an app that calls os.time() or io.open() fails on the device, so it must
--- fail here too. (require() above keeps its own reference to io.)
 io = nil
 os = nil
 python = nil

@@ -48,6 +48,25 @@
 
 ### Fixed
 
+* `frame.file` follows firmware's file module:
+  * files are binary, and `f:read()` returns the line without its trailing
+    newline (it kept the newline and translated `\r\n`)
+  * `f:read(n)` reads up to `n` bytes (it raised a `TypeError`)
+  * `frame.file.listdir(path)` returns a Lua array of `{name, size, type}`
+    (it returned a Python list of names that Lua could not iterate), and the
+    path is required
+  * `frame.file.open` looks only at the first character of the mode, so
+    `"rb"` and `"wb"` work; `"w"` and `"a"` handles can also be read; a
+    missing parent directory is an error, not created
+  * a handle works with `local f <close>`
+  * errors use the firmware's text and a negative errno (`cannot open file
+    'x': -2`, `attempt to use a closed file`, `file opened in read-only
+    mode`); `mkdir` over an existing file succeeds; a leading `/` is the root
+* `require()` reads only `<name>.lua` from the root of the sandbox, as
+  firmware does. It used to try `data.min` as the path `data/min.lua` first
+  and fall back to the stock Lua loader, so `require('os')` returned the
+  library. A failing module raises `error loading module 'm': ...` or
+  `error executing module 'm': ...`
 * `frame.microphone` gain follows firmware: the default is 1 (was 0),
   `start{}` without `gain` uses the gain saved by `gain(n)` (it reset to 0),
   and `gain(n)` raises "Microphone not initialized" when stopped and

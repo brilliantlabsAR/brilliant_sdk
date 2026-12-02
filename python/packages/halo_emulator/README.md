@@ -282,7 +282,28 @@ Constants: `HARDWARE_VERSION` (`"EMULATOR"`), `FIRMWARE_VERSION` (`"0.8.12-emula
 ### File — `frame.file.*`
 `open`, `remove`, `remove_all`, `rename`, `listdir`, `mkdir`
 
-File operations are sandboxed to the `sandbox_dir`. `require()` is overridden to load modules from the sandbox directory, with the firmware's semantics: the file is loaded and run on **every** call (there is no `package.loaded` cache, and no `package` global), and `require()` returns the module's first return value (`nil` for a module that returns nothing). This is what lets `start_frame_app()` re-run an app that has already exited, and what makes a re-uploaded module take effect immediately. It also means a module `require()`d from two places is loaded twice — require stateful modules such as `data.min` (which registers the Bluetooth receive callback) once, from the app's main module, and pass them down.
+Files live in the `sandbox_dir` and behave as on the device: they are binary
+(no newline translation); `f:read()` returns the next line without its
+newline and `f:read(n)` up to `n` bytes, both `nil` at end of file; only the
+first character of the mode counts (`"rb"` and `"wb"` work), and a `"w"` or
+`"a"` handle can be read as well as written; `open` does not create missing
+directories; a handle works with `local f <close>`. `listdir(path)` returns
+an array of `{name=, size=, type=}` (type 1 is a file, 2 a directory).
+Errors carry the firmware's text with a negative errno, for example
+`cannot open file 'x': -2`.
+
+`require(name)` loads `<name>.lua` from the root of the sandbox directory,
+with the firmware's semantics: a dotted name is not a path (`data.min` is the
+file `data.min.lua`), there is no other search path and no standard-library
+fallback, and the file is loaded and run on **every** call (there is no
+`package.loaded` cache, and no `package` global), returning the module's
+first return value (`nil` for a module that returns nothing). This is what
+lets `start_frame_app()` re-run an app that has already exited, and what makes
+a re-uploaded module take effect immediately. It also means a module
+`require()`d from two places is loaded twice — require stateful modules such
+as `data.min` (which registers the Bluetooth receive callback) once, from the
+app's main module, and pass them down. A failing module raises
+`error loading module 'm': ...` or `error executing module 'm': ...`.
 
 ### Button — `frame.button.*`
 `single(func)`, `double(func)`, `long(func)` — register/clear callbacks
