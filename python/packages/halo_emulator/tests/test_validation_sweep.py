@@ -228,6 +228,7 @@ def test_time(lua):
     assert lua("return frame.time.date(1e18).year") > 9000
     lua("frame.time.zone('+00:00')")
     assert lua("return frame.time.date(0/0).year") == 1970
+    assert lua("return frame.time.zone('+08:00\\0junk')") == "+08:00"
     assert err(lua, "frame.time.zone('+15:00')") == (
         "hour must be between -12 and +14"
     )
@@ -318,16 +319,32 @@ def test_decompress_frame_features(lua):
     # Checksums are skipped; linked blocks decode against the one before
     for kwargs in (
         {"block_checksum": True, "content_checksum": True},
-        {"block_linked": True, "block_size": lz4.frame.BLOCKSIZE_MAX64KB},
         {"store_size": True},
     ):
         frame = lz4.frame.compress(text, **kwargs)
         assert decompressed(lua, frame, 65536) == text, kwargs
+    # Linked blocks decode against the block before them
+    long = bytes(range(256)) * 700  # three 64 KiB blocks
+    frame = lz4.frame.compress(
+        long, block_linked=True, block_size=lz4.frame.BLOCKSIZE_MAX64KB
+    )
+    assert decompressed(lua, frame, 65536) == long
+    assert lua("return #out") == 3
     # Skippable frames are skipped; frames may follow one another; bytes
     # after a complete frame are ignored
     one, two = lz4_frame(b"a" * 100), lz4_frame(b"b" * 50)
     skip = (0x184D2A50).to_bytes(4, "little") + (3).to_bytes(4, "little") + b"xyz"
     assert decompressed(lua, skip + one + two + b"trailing") == b"a" * 100 + b"b" * 50
+    assert decompressed(lua, one + b"xy") == b"a" * 100
+    assert decompressed(lua, skip) == b""  # nothing to decode is not an error
+    # An empty stored block is skipped and the decode goes on
+    empty = (0x80000000).to_bytes(4, "little")
+    assert decompressed(lua, one[:7] + empty + one[7:]) == b"a" * 100
+    # A process function cleared part-way drops the blocks after it
+    lua("n = 0 frame.compression.process_function(function(d) n = n + 1 "
+        "frame.compression.process_function(nil) end)")
+    lua(f"frame.compression.decompress({lua_bytes(lz4_frame(b'a' * 9, b'b' * 9))}, 64)")
+    assert lua("return n") == 1
 
 
 def test_decompress_errors(lua):
@@ -343,6 +360,12 @@ def test_decompress_errors(lua):
     assert lua("return n") == 1  # the complete block was delivered first
     assert fails(frame[:-8]) == "decompression failed: -20"  # block cut short
     assert fails(b"abcd" + frame[4:]) == "decompression failed: -21"
+    assert fails(b"") == "decompression failed: -20"
+    skip = (0x184D2A50).to_bytes(4, "little") + (3).to_bytes(4, "little") + b"xyz"
+    assert fails(skip[:-1]) == "decompression failed: -20"
+    assert fails(skip + b"garbage") == "decompression failed: -21"
+    checked = lz4.frame.compress(b"a" * 100, content_checksum=True)
+    assert fails(checked[:-4]) == "decompression failed: -20"
     # Unsupported frame version, or a dictionary id
     assert fails(frame[:4] + b"\x20" + frame[5:]) == "decompression failed: -134"
     assert fails(frame[:4] + b"\x61" + frame[5:] + b"1234") == (

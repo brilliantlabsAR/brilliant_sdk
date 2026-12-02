@@ -22,7 +22,6 @@ from halo_emulator.stubs._lua import (
     check_integer_named,
     check_string_named,
     check_table,
-    is_number,
     is_table,
     lua_typename,
 )
@@ -120,8 +119,6 @@ def _to_bayer(img: Image.Image) -> bytes:
             line[1::2] = r[row][1::2]
         out[row] = line
     return bytes(out)
-
-
 
 
 def _check_int(value: Any, arg: int, func: str) -> int:

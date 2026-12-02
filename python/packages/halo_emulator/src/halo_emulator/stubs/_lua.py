@@ -34,7 +34,7 @@ def check_table(value: Any, arg: int, func: str) -> None:
     if not is_table(value):
         raise TypeError(
             f"bad argument #{arg} to '{func}' "
-            f"(table expected, got {lua_typename(value)})"
+            f"(table expected, got {got_name(value, arg)})"
         )
 
 
@@ -146,6 +146,7 @@ def check_encoder(value: Any) -> bool:
         value = value.decode("latin-1")
     if not isinstance(value, str):
         return False
+    value = value.split("\0", 1)[0]  # read as a C string
     if value not in ("pcm", "lc3"):
         raise ValueError('Encoder must be "pcm" or "lc3"')
     return value == "lc3"

@@ -89,6 +89,8 @@ class CompressionStub:
             raise ValueError(f"decompression failed: {e.status}") from None
 
     def _deliver(self, out: bytes) -> None:
+        if self._process_fn is None:
+            return  # cleared by the callback itself: later blocks are dropped
         result = self._pcall(self._process_fn, out.decode("latin-1"))
         ok, err = result if isinstance(result, tuple) else (result, None)
         if not ok:

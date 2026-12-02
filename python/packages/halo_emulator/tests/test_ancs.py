@@ -301,6 +301,9 @@ def test_attribute_requests_need_a_subscription(emulator, lua):
     )
     pump(lua)
     assert lua("return #GOT") == 0
+    # An action needs no subscription
+    assert lua(f"return frame.ancs.perform_action({uid}, 'negative')") is True
+    pump(lua)
     # The refusal leaves no request in flight
     lua("frame.ancs.notification_callback(function() end)")
     assert lua(f"return frame.ancs.get_notification_attributes({uid})") is True

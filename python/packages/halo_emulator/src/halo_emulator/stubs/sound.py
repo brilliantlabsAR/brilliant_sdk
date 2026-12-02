@@ -1,6 +1,6 @@
 """frame.sound.* stubs — sfxr sound-effect API surface (no audio output).
 
-Mirrors firmware 0.8.8 lua_sound.c / sfxr.c: preset names, option defaults
+Mirrors firmware 0.8.34 lua_sound.c / sfxr.c: preset names, option defaults
 and validation, blocking play vs play_async, and the (true) /
 (nil, errstring, errcode) return convention.
 """

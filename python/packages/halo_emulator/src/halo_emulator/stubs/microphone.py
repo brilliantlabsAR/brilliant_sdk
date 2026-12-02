@@ -1,6 +1,6 @@
 """frame.microphone.* stubs — no audio capture, full API surface.
 
-Mirrors firmware 0.8.8 lua_microphone.c: start() config validation,
+Mirrors firmware 0.8.34 lua_microphone.c: start() config validation,
 strictly non-blocking read() semantics (nil when stopped, "" when no data,
 partial reads), status(), aec()/voice() toggles and diag().
 Feed test audio in with HaloEmulator.inject_microphone_data().

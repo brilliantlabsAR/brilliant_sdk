@@ -1,4 +1,4 @@
-"""frame.time.* stubs — mirrors firmware 0.8.8 lua_time.c."""
+"""frame.time.* stubs — mirrors firmware 0.8.34 lua_time.c."""
 from __future__ import annotations
 
 import datetime
@@ -54,7 +54,8 @@ class TimeStub:
         offset = _lua.check_string(offset, 1, "zone")
         if isinstance(offset, bytes):
             offset = offset.decode("latin-1")
-        m = _ZONE_RE.fullmatch(offset)
+        # Read as a C string: anything after a NUL is not seen
+        m = _ZONE_RE.fullmatch(offset.split("\0", 1)[0])
         if not m:
             raise ValueError("time zone must be in format '+HH:MM' or '-HH:MM'")
         sign = -1 if m.group(1) == "-" else 1

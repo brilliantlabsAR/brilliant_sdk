@@ -121,6 +121,9 @@ def test_argument_types(lua, emulator):
     assert err(lua, f"{m}.set_pipeline(5)") == (
         "bad argument #1 to 'set_pipeline' (table expected, got number)"
     )
+    assert err(lua, f"{m}.set_pipeline()") == (
+        "bad argument #1 to 'set_pipeline' (table expected, got no value)"
+    )
     assert err(lua, f"{m}.set_pipeline('abc')") == (
         "bad argument #1 to 'set_pipeline' (table expected, got string)"
     )

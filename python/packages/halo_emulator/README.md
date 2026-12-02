@@ -456,8 +456,9 @@ without a notification callback the two get requests return
 `emu.set_ancs_app_name(id, name)` supplies app display names,
 `emu.inject_ancs_error(request, error)` makes the next request fail, and
 `emu.get_ancs_actions()` lists the actions the script performed. Requests
-return `true`, or `false` and a reason: `"unavailable"` without a phone, or
-`"busy"` while an earlier request's result has not been delivered yet.
+return `true`, or `false` and a reason: `"unavailable"` without a phone,
+`"busy"` while an earlier request's result has not been delivered yet, or
+`"not_subscribed"` for an attribute request with no notification callback.
 Callbacks run when the script next yields in `frame.sleep()`, and at most
 16 notifications are queued (`dropped` reports older ones that were lost).
 A response over the firmware's 1024-byte buffer is `error="too_large"`.
