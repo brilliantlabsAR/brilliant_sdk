@@ -33,23 +33,47 @@ from halo_emulator.stubs.time_stubs import TimeStub
 # position luaL_error would give it.
 _GUARD_LUA = """
 local getinfo = debug.getinfo
-return function(guard)
-    return function(...)
-        local r = table.pack(guard(select('#', ...), ...))
-        if r[1] then
-            return table.unpack(r, 2, r.n)
+return function(dispatch)
+    return function(guard)
+        return function(...)
+            local r = table.pack(guard(select('#', ...), ...))
+            if r[1] then
+                -- r[2]: an event arrived. The firmware delivers it at the
+                -- next VM instruction, which is the one after this call
+                if r[2] then dispatch() end
+                return table.unpack(r, 3, r.n)
+            end
+            -- r[3]: an error value to raise untouched (lua_error).
+            -- Otherwise the message gets the caller's position, as
+            -- luaL_error gives it. After `return frame.f()` the caller's
+            -- frame is gone (a C function is not tail-called, this wrapper
+            -- is), so no position is added rather than the wrong one.
+            if r[3] or getinfo(1, 't').istailcall then
+                error(r[2], 0)
+            end
+            error(r[2], 2)
         end
-        -- r[3]: an error value to raise untouched (lua_error). Otherwise
-        -- the message gets the caller's position, as luaL_error gives it.
-        -- After `return frame.f()` the caller's frame is gone (a C function
-        -- is not tail-called, this wrapper is), so no position is added
-        -- rather than the wrong one.
-        if r[3] or getinfo(1, 't').istailcall then
-            error(r[2], 0)
-        end
-        error(r[2], 2)
     end
 end
+"""
+
+# Delivers events to a script that is busy in plain Lua: the firmware's hook
+# fires on the very next instruction; checking every few hundred is the same
+# to a script and costs little.
+_HOOK_LUA = """
+local dispatch, pending = ...
+local sethook = debug.sethook
+local function hook()
+    local p = pending()
+    if p then
+        -- p == 2: the script is being stopped or restarted and caught the
+        -- error with pcall. Raise it again on every instruction until the
+        -- script has unwound, as the firmware does.
+        if p == 2 then sethook(hook, '', 1) end
+        dispatch()
+    end
+end
+sethook(hook, '', 200)
 """
 
 
@@ -100,9 +124,10 @@ def _make_guard(fn: Callable, system: SystemStub) -> Callable:
             # A stub called from Python (a test, the emulator itself) is a
             # call with no arguments it did not pass
             _lua.set_nargs(0)
+        pending = system.pending()
         if isinstance(result, tuple):
-            return (True, *result)
-        return (True, result)
+            return (True, pending, *result)
+        return (True, pending, result)
 
     return guard
 
@@ -329,7 +354,11 @@ def build_lua_runtime(
     frame.display = disp_tbl
 
     # ---- final frame registration ----
-    _wrap = rt.execute(_GUARD_LUA)
+    _wrap = rt.execute(_GUARD_LUA)(system.dispatch_pending)
+    system._arm_hook = lambda: rt.execute(
+        _HOOK_LUA, system.dispatch_pending, system.pending
+    )
+    system._arm_hook()
     file_stub._guard = lambda fn: _wrap(_make_guard(fn, system))
     _guard_table(rt, frame, system, _wrap)
     g.frame = frame

@@ -180,7 +180,15 @@ class HaloEmulator:
             raise RuntimeError("Lua runtime not initialized — call connect() first.")
         if self._running:
             raise RuntimeError("Cannot execute_lua() while a script thread is running.")
-        self._system._interrupt = None
+        if self._stop_event.is_set() or self._system._interrupt is not None:
+            # The script was stopped; the runtime is still there to inspect
+            self._stop_event.clear()
+            for event in self._event_queue.drain():
+                if event.type != "stop":
+                    self._event_queue.put(event)
+            self._system._interrupt = None
+            self._system._draining = False
+            self._system._arm_hook()
         return self._lua.execute(code)
 
     def start(self, script_name: str = "main.lua") -> None:
@@ -202,6 +210,25 @@ class HaloEmulator:
         )
         self._lua_thread.start()
 
+    def _has_callbacks(self) -> bool:
+        """Whether the script left anything registered that an event could
+        still call."""
+        return any((
+            self._button._single_cb, self._button._double_cb,
+            self._button._long_cb, self._imu._tap_cb,
+            self._bluetooth._receive_cb, self._microphone._aad_cb,
+            any(self._ancs._callbacks.values()),
+        ))
+
+    def _idle(self) -> None:
+        """After the script's main chunk returns the firmware keeps the VM
+        and goes on delivering events to the callbacks it registered. With
+        none registered nothing can run again, and the thread ends."""
+        while self._has_callbacks():
+            self._system.dispatch_pending()
+            if self._stop_event.wait(0.001):
+                raise EmulatorStopException("Emulator stopped")
+
     def _run_lua(self, script_name: str) -> None:
         try:
             while True:
@@ -209,6 +236,7 @@ class HaloEmulator:
                     script_path = self._sandbox_dir / script_name
                     code = script_path.read_text(encoding="utf-8")
                     self._lua.execute(code)
+                    self._idle()
                     break
                 except EmulatorRestartException:
                     # frame.light_sleep() woke: the firmware restarts the Lua

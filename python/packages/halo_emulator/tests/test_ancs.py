@@ -24,7 +24,8 @@ def lua(emulator):
 
 
 def pump(lua):
-    lua("frame.sleep(0.01)")
+    """Let a request's result come back; it is delivered as the sleep returns."""
+    lua("frame.sleep(0.02)")
 
 
 def err(lua, call: str) -> str:
@@ -75,10 +76,11 @@ def test_argument_errors(lua):
 
 
 def test_availability_callback_fires_on_registration_and_change(emulator, lua):
-    lua("SEEN = {} frame.ancs.availability_callback(function(a) SEEN[#SEEN + 1] = a end)")
-    assert lua("return #SEEN") == 0  # delivered later, not during the call
-    pump(lua)
-    assert lua("return #SEEN, SEEN[1]") == (1, False)
+    # Delivered at the next Lua instruction after the call, not inside it
+    assert lua(
+        "local n SEEN = {} frame.ancs.availability_callback(function(a) "
+        "n = #SEEN SEEN[#SEEN + 1] = a end) return n, #SEEN, SEEN[1]"
+    ) == (0, 1, False)
     emulator.set_ancs_available(True)
     pump(lua)
     assert lua("return #SEEN, SEEN[2], frame.ancs.is_available()") == (2, True, True)
@@ -225,9 +227,8 @@ def test_events_survive_standby(emulator, lua):
     pump(lua)
     lua("LOG = {}")
     emulator.inject_ancs_notification("x")
+    # Nothing runs while asleep; it is delivered once the script resumes
     lua("frame.standby(0.05)")
-    assert lua("return #LOG") == 0  # nothing runs while asleep
-    pump(lua)
     assert lua("return #LOG, LOG[1][1]") == (1, "notif")
 
 

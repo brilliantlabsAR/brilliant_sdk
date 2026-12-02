@@ -125,7 +125,17 @@ emu.inject_imu_tap('double')                       # frame.imu.tap_callback('dou
 emu.inject_microphone_data(b'...')                 # queue frame.microphone.read() data
 ```
 
-Events are dispatched from within the Lua thread (inside `frame.sleep()`), so Lua callbacks fire safely. Inject after `start()` or `connect()`: a VM start discards Bluetooth data, button presses and taps that are still pending, as the device does.
+Callbacks run on the Lua thread, when the firmware would run them: at the next
+Lua instruction after the event arrives. That means while the script is
+running (a busy loop is interrupted), as a `frame.*` call returns, and after
+the script's main chunk has ended, but not inside a blocking call: an event
+that arrives during `frame.sleep(5)` is delivered when the sleep returns. Use
+a loop of short sleeps where the script waits for events.
+
+Inject after `start()` or `connect()`, and give the script a moment to
+register its callbacks: a VM start discards Bluetooth data, button presses and
+taps that are still pending, and an event that arrives before its callback is
+registered is dropped, both as on the device.
 
 ### Configuration
 
@@ -183,7 +193,7 @@ def test_ble_receive_triggers_callback(emulator, tmp_path):
         frame.bluetooth.receive_callback(function(data)
             frame.bluetooth.send(data)  -- echo back
         end)
-        frame.sleep(5.0)
+        while true do frame.sleep(0.01) end
     """)
     emulator.start()
     time.sleep(0.1)                              # let Lua register the callback
@@ -198,7 +208,7 @@ def test_button_press_fires_callback(emulator, tmp_path):
         frame.button.single(function()
             frame.bluetooth.send('\x01')
         end)
-        frame.sleep(5.0)
+        while true do frame.sleep(0.01) end
     """)
     emulator.start()
     time.sleep(0.1)
@@ -248,6 +258,16 @@ emulator. As on the device, the Lua standard libraries available are base,
 An error raised by a `frame.*` function is a plain Lua string, as on the
 device, so `pcall` hands the app a message it can match or concatenate.
 Arguments beyond the ones a function takes are ignored.
+
+A script that registers callbacks and returns keeps running, as on the
+device: the callbacks go on firing until `stop()`, and `wait()` and
+`is_running()` report it as running. A script that leaves no callback
+registered ends when its main chunk returns. In REPL mode (`connect()` and
+`execute_lua()`), pending events are delivered during the next `execute_lua()`
+call; nothing runs between calls.
+
+Callbacks do not nest: one runs to completion before the next event is
+delivered. `stop()` also ends a script that never calls a `frame.*` function.
 
 An error inside a button, tap or Bluetooth receive callback does not stop the
 script: it is logged (Python logger `halo_emulator`, level `ERROR`) and the
@@ -469,12 +489,17 @@ else in the emulator.
 The Lua VM runs in a dedicated `threading.Thread`. Python never calls into lupa from another thread. Instead:
 
 1. Python writes `Event` objects to a thread-safe `queue.Queue`
-2. The Lua stub for `frame.sleep(n)` polls the queue in a 1 ms loop for `n` seconds
-3. Any queued events are dispatched (Lua callbacks fired) from within the Lua thread
+2. The Lua thread checks the queue as each `frame.*` call returns, and from a
+   Lua count hook (every 200 VM instructions) for code that calls none
+3. Queued events are dispatched (Lua callbacks fired) from within the Lua
+   thread, one callback at a time
 
 This means Lua callback dispatch is always safe, and Python injection calls (`inject_*`) return immediately.
 
-`frame.yield()` performs a single queue drain without sleeping.
+`frame.sleep(n)` blocks without dispatching, as on the device, and delivers
+what arrived when it returns. `frame.yield()` returns at once, which gives
+pending callbacks a place to run. The hook uses Lua's one debug-hook slot, as
+the firmware's does: a script that calls `debug.sethook` itself replaces it.
 
 `emulator.stop()` sets a `threading.Event` that `frame.sleep()` checks, then raises an internal exception that propagates through lupa and terminates the Lua loop cleanly.
 
