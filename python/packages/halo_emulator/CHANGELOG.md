@@ -61,7 +61,10 @@
   * a handle works with `local f <close>`
   * errors use the firmware's text and a negative errno (`cannot open file
     'x': -2`, `attempt to use a closed file`, `file opened in read-only
-    mode`); `mkdir` over an existing file succeeds; a leading `/` is the root
+    mode`), with Zephyr's number where the host's differs (a directory
+    that is not empty is -90); names must be strings and are limited to
+    the firmware's 255-character path; a method called without its handle
+    (`f.read()`) is an error; `mkdir` over an existing file succeeds; a leading `/` is the root
 * `require()` reads only `<name>.lua` from the root of the sandbox, as
   firmware does. It used to try `data.min` as the path `data/min.lua` first
   and fall back to the stock Lua loader, so `require('os')` returned the

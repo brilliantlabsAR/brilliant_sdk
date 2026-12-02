@@ -311,11 +311,12 @@ def build_lua_runtime(
             raise system._interrupt
 
     g._py_reraise_interrupt = _reraise_interrupt
-    sandbox_path = str(sandbox_dir).replace("\\", "/")
+    g._py_read_module = _wrap(_make_guard(file_stub.read_module, system))
     rt.execute(f"""
-local _sandbox_root = '{sandbox_path}'
-local _io_open = io.open
+local _read_module = _py_read_module
 local _reraise_interrupt = _py_reraise_interrupt
+local type, tostring, error, load, pcall = type, tostring, error, load, pcall
+_py_read_module = nil
 _py_reraise_interrupt = nil
 require = function(modname)
     if type(modname) == 'number' then modname = tostring(modname) end
@@ -324,12 +325,13 @@ require = function(modname)
               .. (modname == nil and 'no value' or type(modname)) .. ")", 0)
     end
     local filename = modname .. '.lua'
-    local f = _io_open(_sandbox_root .. '/' .. filename, 'rb')
-    if not f then
+    if #filename + 5 >= 256 then
+        error('module name too long', 0)
+    end
+    local src = _read_module(filename)
+    if not src then
         error('cannot open file: ' .. filename, 0)
     end
-    local src = f:read('a')
-    f:close()
     local chunk, err = load(src, filename, 't')
     if not chunk then
         error("error loading module '" .. modname .. "': " .. tostring(err), 0)

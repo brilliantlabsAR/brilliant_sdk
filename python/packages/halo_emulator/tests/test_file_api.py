@@ -169,3 +169,98 @@ def test_stop_inside_a_required_module_is_a_clean_stop(emulator, tmp_path):
     emulator.wait(timeout=3.0)
     assert emulator.get_error() is None
     assert emulator.get_bluetooth_sent() == [b"a"]
+
+
+# ------------------------------------------------------------ review cases
+
+def test_methods_check_their_receiver(lua):
+    write(lua, "a", "from a\n")
+    write(lua, "b", "from b\n")
+    assert err(lua, "local f = frame.file.open('a') f.read()") == (
+        "bad argument #1 to 'read' (FILE* expected, got no value)"
+    )
+    assert err(lua, "local f = frame.file.open('a') f.close({})") == (
+        "bad argument #1 to 'close' (FILE* expected, got table)"
+    )
+    assert lua(
+        "local a, b = frame.file.open('a'), frame.file.open('b') "
+        "local line = a.read(b) a:close() b:close() return line"
+    ) == "from b"
+
+
+def test_names_must_be_strings(lua):
+    assert err(lua, "frame.file.open(nil, 'w')") == (
+        "bad argument #1 to 'open' (string expected, got no value)"
+    )
+    assert err(lua, "frame.file.mkdir({})") == (
+        "bad argument #1 to 'mkdir' (string expected, got table)"
+    )
+    assert err(lua, "frame.file.remove()") == (
+        "bad argument #1 to 'remove' (string expected, got no value)"
+    )
+    assert err(lua, "frame.file.open('t', {})") == (
+        "bad argument #2 to 'open' (string expected, got table)"
+    )
+    assert err(lua, f"frame.file.open('{'x' * 251}', 'w')") == "filename too long"
+
+
+def test_not_empty_is_zephyrs_errno(lua):
+    lua("frame.file.mkdir('x/y')")
+    assert err(lua, "frame.file.remove('x')") == "error removing file/directory: -90"
+
+
+def test_read_count_edge_cases(lua):
+    write(lua, "t", "ab\ncd")
+    assert lua(
+        "local f = frame.file.open('t') local a = f:read('3') "
+        "local b = f:read(math.maxinteger) local c = f:read(1) f:close() "
+        "return a, b, c"
+    ) == ("ab\n", "cd", None)
+
+
+def test_append_handle_position(lua):
+    write(lua, "t", "abc")
+    assert lua(
+        "local f = frame.file.open('t', 'a') local a = f:read(1) f:write('') "
+        "local b = f:read(100) f:write('d') local c = f:read(1) f:close() "
+        "return a, b, c"
+    ) == ("a", None, None)
+    assert lua("local f = frame.file.open('t') local s = f:read(9) f:close() return s") == "abcd"
+
+
+def test_wb_truncates_and_ab_appends(lua):
+    write(lua, "t", "abc")
+    lua("local f = frame.file.open('t', 'ab') f:write('d') f:close()")
+    lua("local f = frame.file.open('u', 'wb') f:write('long text') f:close()")
+    lua("local f = frame.file.open('u', 'wb') f:write('x') f:close()")
+    assert lua(
+        "local f, g = frame.file.open('t'), frame.file.open('u') "
+        "local a, b = f:read(9), g:read(9) f:close() g:close() return a, b"
+    ) == ("abcd", "x")
+
+
+def test_require_stays_in_the_sandbox_and_ignores_app_globals(emulator, lua, tmp_path):
+    sandbox = emulator._file._root
+    (sandbox.parent / "outside.lua").write_text("return 'escaped'")
+    try:
+        assert err(lua, "require('../outside')") == "cannot open file: ../outside.lua"
+    finally:
+        (sandbox.parent / "outside.lua").unlink()
+    write(lua, "m.lua", "return 7")
+    assert lua("load = nil error = nil local v = require('m') return v") == 7
+
+
+def test_listdir_survives_a_dangling_symlink(emulator, lua):
+    (emulator._file._root / "dangling").symlink_to("nowhere")
+    assert lua("return frame.file.listdir('')[1].name") == "dangling"
+
+
+def test_pcall_around_require_does_not_swallow_a_stop(emulator, tmp_path):
+    (tmp_path / "app.lua").write_text("frame.bluetooth.send('a') frame.reboot()")
+    (tmp_path / "main.lua").write_text(
+        "pcall(require, 'app') frame.bluetooth.send('b')"
+    )
+    emulator.start()
+    emulator.wait(timeout=3.0)
+    assert emulator.get_error() is None
+    assert emulator.get_bluetooth_sent() == [b"a"]

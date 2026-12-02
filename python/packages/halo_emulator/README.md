@@ -290,7 +290,8 @@ first character of the mode counts (`"rb"` and `"wb"` work), and a `"w"` or
 directories; a handle works with `local f <close>`. `listdir(path)` returns
 an array of `{name=, size=, type=}` (type 1 is a file, 2 a directory).
 Errors carry the firmware's text with a negative errno, for example
-`cannot open file 'x': -2`.
+`cannot open file 'x': -2`. A path that leaves the sandbox directory is the
+emulator's own `Path escape` error.
 
 `require(name)` loads `<name>.lua` from the root of the sandbox directory,
 with the firmware's semantics: a dotted name is not a path (`data.min` is the
