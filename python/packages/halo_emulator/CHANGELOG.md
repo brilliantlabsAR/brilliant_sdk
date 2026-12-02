@@ -43,23 +43,23 @@
   microphone over LE Audio
 
 ### Changed
-
+* `frame.FIRMWARE_VERSION` is `"0.8.34-emulator"` (was `"0.8.12-emulator"`):
+  the emulator has been reconciled, function by function, with Halo firmware
+  0.8.34. The README lists the differences that remain
 * `io`, `os` and lupa's `python` globals are hidden: firmware opens only the
   base, `coroutine`, `table`, `string`, `math`, `utf8` and `debug` libraries,
   so an app calling `os.time()` or `io.open()` fails on the device and now
   fails in the emulator too. Use `frame.time` and `frame.file`
-* An error raised by a `frame.*` function is now a plain Lua string with no
-  position prefix, as on firmware. It used to reach `pcall` as a Python
-  exception object, so `err:match(...)` or `"failed: " .. err` only failed
-  in the emulator
 * Arguments beyond the ones a `frame.*` function takes are ignored, as on
   firmware (they raised a `TypeError`)
-* An error from a `frame.*` function or `require()` now starts with the
-  position of the calling Lua code (`[string "..."]:3: not connected`), as
-  `luaL_error` gives it on the device. It had no position. Code that compares
-  the whole error string must match on the message. One difference remains:
-  after `return frame.f(...)` (a tail call) the emulator adds no position,
-  where the device reports that line
+* An error raised by a `frame.*` function or `require()` is a Lua string
+  that starts with the position of the calling Lua code
+  (`[string "..."]:3: not connected`), as `luaL_error` gives it on the
+  device. It used to reach `pcall` as a Python exception object, so
+  `err:match(...)` or `"failed: " .. err` only failed in the emulator. Code
+  that compares the whole error string must match on the message. One
+  difference remains: after `return frame.f(...)` (a tail call) the emulator
+  adds no position, where the device reports that line
 * `frame.HARDWARE_VERSION` is `"halo"`, the device's value (was
   `"EMULATOR"`); `frame.SE_REVISION` is gone, as firmware only has
   `frame.get_se_revision()`. `frame.GIT_TAG == "emulator"` still identifies

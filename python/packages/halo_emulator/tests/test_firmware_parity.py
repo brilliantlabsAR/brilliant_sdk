@@ -369,4 +369,4 @@ def test_empty_send_transmits_nothing(emulator):
 
 def test_firmware_version_marker(emulator):
     emulator.connect()
-    assert emulator.execute_lua("return frame.FIRMWARE_VERSION") == "0.8.12-emulator"
+    assert emulator.execute_lua("return frame.FIRMWARE_VERSION") == "0.8.34-emulator"
