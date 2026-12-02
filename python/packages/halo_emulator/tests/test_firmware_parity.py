@@ -175,8 +175,9 @@ def test_require_valueless_module_returns_nil(emulator):
 def test_package_global_absent_as_on_firmware(emulator):
     emulator.connect()
     assert emulator.execute_lua("return package") is None
-    # the stdlib fallback path must survive losing the global
-    assert emulator.execute_lua("return require('string').rep('a', 2)") == "aa"
+    # ...and so no standard-library fallback: require() only reads files
+    with pytest.raises(Exception, match="cannot open file: string.lua"):
+        emulator.execute_lua("return require('string')")
 
 
 def test_require_returns_first_value_only(emulator):
