@@ -2,9 +2,11 @@
 checks (halo-firmware applications/halo/tests/test_memory.py)."""
 from __future__ import annotations
 
-# Flattens frame.memory() into "key=value" pairs, as the device test does
+# Flattens frame.memory() into "key=value" pairs, as the device test does.
+# Collects twice: garbage with a finalizer (the Python objects lupa hands to
+# Lua) is only freed by the cycle after the one that finalizes it.
 _MEM = (
-    "function _mem() collectgarbage() local m = frame.memory() "
+    "function _mem() collectgarbage() collectgarbage() local m = frame.memory() "
     "local i, t = m.regions.internal, m.regions.itcm "
     "return string.format('total=%d free=%d largest=%d peak=%d lua=%d "
     "i_total=%d i_free=%d i_largest=%d i_peak=%d "

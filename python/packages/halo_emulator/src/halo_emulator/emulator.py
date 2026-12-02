@@ -112,6 +112,11 @@ class HaloEmulator:
 
     def _build_runtime(self) -> None:
         from halo_emulator.lua_runtime import build_lua_runtime
+        # A VM start drops every callback registered by the previous VM
+        for stub in (self._button, self._imu, self._bluetooth,
+                     self._compression, self._microphone):
+            stub.reset()
+        self._system._interrupt = None
         self._lua = build_lua_runtime(
             display=self._display,
             bluetooth=self._bluetooth,
@@ -161,6 +166,7 @@ class HaloEmulator:
             raise RuntimeError("Lua runtime not initialized — call connect() first.")
         if self._running:
             raise RuntimeError("Cannot execute_lua() while a script thread is running.")
+        self._system._interrupt = None
         return self._lua.execute(code)
 
     def start(self, script_name: str = "main.lua") -> None:

@@ -22,6 +22,10 @@ class MicrophoneStub:
         self._buffer = bytearray()
         self._buffer_lock = threading.Lock()
 
+    def reset(self) -> None:
+        """VM start: the firmware drops the AAD callback."""
+        self._aad_cb = None
+
     def start(self, cfg: Any = None) -> None:
         def opt(name: str, default: Any) -> Any:
             if cfg is None:

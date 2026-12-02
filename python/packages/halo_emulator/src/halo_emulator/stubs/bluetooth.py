@@ -4,6 +4,8 @@ from __future__ import annotations
 from typing import Callable
 
 
+from halo_emulator.stubs.system import call_protected
+
 class BluetoothStub:
     def __init__(self) -> None:
         self._connected: bool = True
@@ -74,7 +76,11 @@ class BluetoothStub:
         if self._receive_cb is not None:
             # Pass as a latin-1 string so Lua sees it as a byte string
             lua_str = data.decode("latin-1")
-            self._receive_cb(lua_str)
+            call_protected("Bluetooth", self._receive_cb, lua_str)
+
+    def reset(self) -> None:
+        """VM start: the firmware drops the receive callback."""
+        self._receive_cb = None
 
     # ---- test observation API ----
 

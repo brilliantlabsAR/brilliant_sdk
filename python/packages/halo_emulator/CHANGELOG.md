@@ -9,6 +9,33 @@
   Halo Dev Kit, and drop while `frame.microphone` is running. The emulator
   does not enforce the limit
 
+* `halo` global, the same table as `frame`, as on firmware
+
+### Changed
+
+* `io`, `os` and lupa's `python` globals are hidden: firmware opens only the
+  base, `coroutine`, `table`, `string`, `math`, `utf8` and `debug` libraries,
+  so an app calling `os.time()` or `io.open()` fails on the device and now
+  fails in the emulator too. Use `frame.time` and `frame.file`
+* An error raised by a `frame.*` function is now a plain Lua string with no
+  position prefix, as on firmware. It used to reach `pcall` as a Python
+  exception object, so `err:match(...)` or `"failed: " .. err` only failed
+  in the emulator
+* Arguments beyond the ones a `frame.*` function takes are ignored, as on
+  firmware (they raised a `TypeError`)
+
+### Fixed
+
+* An error inside a button, tap or Bluetooth receive callback no longer stops
+  the script: it is logged to the `halo_emulator` logger and the script
+  carries on, as firmware runs callbacks under `pcall`
+* Button, tap, Bluetooth receive, compression and AAD callbacks are dropped
+  when the Lua VM restarts (`frame.light_sleep()` wake, `start()`,
+  `connect()`). Callbacks from before a light-sleep restart kept firing
+* `pcall` no longer swallows `frame.reboot()`, deep `frame.sleep()`,
+  `frame.ship_mode()` or the `frame.light_sleep()` restart: the next
+  `frame.*` call unwinds the script
+
 ## 2.3.0
 
 ### Added

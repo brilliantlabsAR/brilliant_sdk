@@ -34,6 +34,8 @@ _TAP_MODES = ("sensitive", "normal", "robust")
 _TAP_AXES = ("x", "y", "z")
 
 
+from halo_emulator.stubs.system import call_protected
+
 class ImuStub:
     def __init__(self, runtime: Any) -> None:
         """
@@ -125,7 +127,11 @@ class ImuStub:
     def fire_tap(self, kind: str = "single") -> None:
         """One callback per gesture, with the tap kind — as firmware 0.8.8."""
         if self._tap_cb is not None:
-            self._tap_cb(kind)
+            call_protected("Tap", self._tap_cb, kind)
+
+    def reset(self) -> None:
+        """VM start: the firmware drops the tap callback (tap_config stays)."""
+        self._tap_cb = None
 
     # ---- called from Python (test / REPL) ----
 
