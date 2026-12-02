@@ -172,10 +172,13 @@ def test_tap_config_errors(lua):
         "threshold must be a number"
     )
     assert err(lua, "frame.imu.tap_config({mode='bogus'})") == (
-        "bad argument #-1 to 'tap_config' (invalid option 'bogus')"
+        "bad field 'mode' (invalid option 'bogus')"
+    )
+    assert err(lua, "frame.imu.tap_config({axis=7})") == (
+        "bad field 'axis' (invalid option '7')"
     )
     assert err(lua, "frame.imu.tap_config({axis=true})") == (
-        "bad argument #-1 to 'tap_config' (string expected, got boolean)"
+        "bad field 'axis' (string expected, got boolean)"
     )
     # 0 is true in Lua; a fractional float converts to 0
     lua("frame.imu.tap_config({wait_for_timeout=0, max_peaks=3.5})")
@@ -211,24 +214,27 @@ def test_time(lua):
     assert err(lua, "frame.time.zone(true)") == (
         "bad argument #1 to 'zone' (string expected, got boolean)"
     )
-    # sscanf("%u:%u"): blanks are skipped and trailing text is ignored
-    assert lua("return frame.time.zone('+ 8:30')") == "+08:30"
-    assert lua("return frame.time.zone('-05:00junk')") == "-05:00"
+    # One or two hour digits, a colon, two minute digits and nothing else
+    assert lua("return frame.time.zone('8:00')") == "+08:00"
+    assert lua("return frame.time.zone('-5:30')") == "-05:30"
+    for bad in ("+-5:00", "+08:00junk", "+05:45:10", " +08:00", "+ 8:30",
+                "+8:0", "+008:00", "+08:00\\n"):
+        assert err(lua, f"frame.time.zone('{bad}')") == (
+            "time zone must be in format '+HH:MM' or '-HH:MM'"
+        ), bad
     assert err(lua, "frame.time.zone('abc')") == (
         "time zone must be in format '+HH:MM' or '-HH:MM'"
     )
     assert lua("return frame.time.date(1e18).year") > 9000
     lua("frame.time.zone('+00:00')")
     assert lua("return frame.time.date(0/0).year") == 1970
-    assert err(lua, "frame.time.zone('+-5:00')") == (
+    assert err(lua, "frame.time.zone('+15:00')") == (
         "hour must be between -12 and +14"
     )
 
 
 def test_review_leftovers(lua):
-    assert err(lua, "frame.imu.config({magnetometer={full_scale=8}})") == (
-        "failed to set magnetometer full scale: -134"
-    )
+    lua("frame.imu.config({magnetometer={full_scale=8, sampling_frequency=100}})")
     assert err(lua, "frame.display.brightness(nil)") == (
         "bad argument #1 to 'brightness' (number expected, got nil)"
     )
@@ -294,10 +300,58 @@ def test_decompress_arguments(lua):
     assert err(lua, "frame.compression.decompress('abcdefgh', 64)") == (
         "decompression failed: -21"
     )
-    # An incompressible payload is a stored block, which firmware rejects
+
+
+def decompressed(lua, data: bytes, block_size: int = 4096) -> bytes:
+    lua("out = {} frame.compression.process_function("
+        "function(d) out[#out + 1] = d end)")
+    lua(f"frame.compression.decompress({lua_bytes(data)}, {block_size})")
+    return lua("return table.concat(out)").encode("latin-1")
+
+
+def test_decompress_frame_features(lua):
     import os
-    stored = lua_bytes(lz4.frame.compress(os.urandom(256)))
-    assert err(lua, f"frame.compression.decompress({stored}, 4096)") == (
+    noise = os.urandom(256)
+    # An incompressible payload is a stored block
+    assert decompressed(lua, lz4.frame.compress(noise)) == noise
+    text = bytes(range(256)) * 12
+    # Checksums are skipped; linked blocks decode against the one before
+    for kwargs in (
+        {"block_checksum": True, "content_checksum": True},
+        {"block_linked": True, "block_size": lz4.frame.BLOCKSIZE_MAX64KB},
+        {"store_size": True},
+    ):
+        frame = lz4.frame.compress(text, **kwargs)
+        assert decompressed(lua, frame, 65536) == text, kwargs
+    # Skippable frames are skipped; frames may follow one another; bytes
+    # after a complete frame are ignored
+    one, two = lz4_frame(b"a" * 100), lz4_frame(b"b" * 50)
+    skip = (0x184D2A50).to_bytes(4, "little") + (3).to_bytes(4, "little") + b"xyz"
+    assert decompressed(lua, skip + one + two + b"trailing") == b"a" * 100 + b"b" * 50
+
+
+def test_decompress_errors(lua):
+    frame = lz4_frame(b"a" * 100)
+    lua("n = 0 frame.compression.process_function(function(d) n = n + 1 end)")
+
+    def fails(data: bytes, block_size: int = 4096) -> str:
+        return err(lua, f"frame.compression.decompress({lua_bytes(data)}, {block_size})")
+
+    assert fails(frame[:5]) == "decompression failed: -20"   # header cut short
+    assert fails(frame[:6]) == "decompression failed: -20"
+    assert fails(frame[:-4]) == "decompression failed: -20"  # no end mark
+    assert lua("return n") == 1  # the complete block was delivered first
+    assert fails(frame[:-8]) == "decompression failed: -20"  # block cut short
+    assert fails(b"abcd" + frame[4:]) == "decompression failed: -21"
+    # Unsupported frame version, or a dictionary id
+    assert fails(frame[:4] + b"\x20" + frame[5:]) == "decompression failed: -134"
+    assert fails(frame[:4] + b"\x61" + frame[5:] + b"1234") == (
+        "decompression failed: -134"
+    )
+    # A block larger than block_size, compressed or stored
+    assert fails(frame, 50) == "decompression failed: -22"
+    import os
+    assert fails(lz4.frame.compress(os.urandom(256)), 100) == (
         "decompression failed: -22"
     )
 
@@ -382,6 +436,9 @@ def test_speaker_has_one_owner(lua):
     assert lua(
         "local a, b, c = frame.sound.play('blip') return b .. ' ' .. c"
     ) == "speaker is busy -16"
+    assert lua(
+        "local a, b, c = frame.sound.play_async('blip') return b .. ' ' .. c"
+    ) == "speaker is busy -16"
     lua("frame.speaker.stop()")
     assert lua("return frame.sound.play_async('blip', {duration_ms=500})") is True
     assert lua(
@@ -390,10 +447,6 @@ def test_speaker_has_one_owner(lua):
     assert err(lua, "frame.speaker.start{}") == (
         "Failed to initialize speaker (may be occupied by LE Audio)"
     )
-    # play_async during a speaker stream is accepted and plays nothing
-    lua("frame.sound.stop() frame.speaker.start{}")
-    assert lua("return frame.sound.play_async('blip')") is True
-    assert lua("return frame.sound.is_playing()") is False
 
 
 def test_sound_arguments(lua):
@@ -410,6 +463,18 @@ def test_sound_arguments(lua):
     )
     assert err(lua, "frame.sound.play_async('blip', 5)") == (
         "bad argument #2 to 'play_async' (table expected, got number)"
+    )
+    # Both functions look the name up before they check the options
+    for func in ("play", "play_async"):
+        assert lua(
+            f"local a, b, c = frame.sound.{func}('nosuch', {{duration_ms=99999}}) "
+            "return b .. ' ' .. c"
+        ) == "unknown sound preset -2"
+    assert err(lua, "frame.sound.play('blip', {seed='x'})") == (
+        "bad field 'seed' (number expected, got string)"
+    )
+    assert err(lua, "frame.sound.play_async('blip', {volume={}})") == (
+        "bad field 'volume' (number expected, got table)"
     )
 
 
@@ -431,7 +496,9 @@ def test_microphone_arguments(lua, emulator):
     assert err(lua, "frame.microphone.read(2.5)") == (
         "bad argument #1 to 'read' (number has no integer representation)"
     )
-    assert err(lua, "frame.microphone.read(-2)") == "Bytes exceeds maximum of 4096"
+    assert err(lua, "frame.microphone.read(-2)") == "Bytes must be positive and even"
+    assert err(lua, "frame.microphone.read(3)") == "Bytes must be positive and even"
+    assert err(lua, "frame.microphone.read(8192)") == "Bytes exceeds maximum of 4096"
     assert err(lua, "frame.microphone.diag(nil)") == (
         "bad argument #1 to 'diag' (string expected, got nil)"
     )
@@ -439,7 +506,11 @@ def test_microphone_arguments(lua, emulator):
     assert err(lua, "frame.microphone.aad_callback(function() end, 10)") == (
         "Threshold must be between 60 and 100 dB"
     )
-    assert err(lua, "frame.microphone.aad_callback(5)") == "Expected function or nil"
+    assert err(lua, "frame.microphone.aad_callback(5)") == "expected function or nil"
+    # A call that fails keeps the callback registered before it
+    assert emulator._microphone._aad_cb is not None
+    lua("frame.microphone.aad_callback(nil)")
+    assert emulator._microphone._aad_cb is None
     # LC3 reads are byte-accurate; PCM reads keep sample alignment
     lua("frame.microphone.start{encoder='lc3'}")
     emulator.inject_microphone_data(b"x" * 15)

@@ -108,6 +108,49 @@ def check_integer(value: Any, arg: int, func: str) -> int:
     return number
 
 
+def check_integer_named(value: Any, what: str) -> int:
+    """halo_lua_check_integer: luaL_checkinteger for a table field or an
+    array element, whose error names the value ("bad field 'seed' (...)")."""
+    number = _str_to_number(value)
+    if isinstance(number, bool) or not isinstance(number, (int, float)):
+        raise TypeError(
+            f"bad {what} (number expected, got {lua_typename(value)})"
+        )
+    if isinstance(number, float):
+        if not number.is_integer() or not -(2.0 ** 63) <= number < 2.0 ** 63:
+            raise TypeError(f"bad {what} (number has no integer representation)")
+        return int(number)
+    return number
+
+
+def check_string_named(value: Any, what: str) -> str:
+    """halo_lua_check_string: a string, or a number (which Lua converts)."""
+    if isinstance(value, bytes):
+        return value.decode("latin-1")
+    if isinstance(value, str):
+        return value
+    if is_number(value):
+        return number_text(value)
+    raise TypeError(f"bad {what} (string expected, got {lua_typename(value)})")
+
+
+def check_encoder(value: Any) -> bool:
+    """The `encoder` field of speaker/microphone start{}: True for LC3.
+
+    Only a string (or a number, which Lua converts) is read; anything else
+    leaves the default, "pcm".
+    """
+    if is_number(value):
+        value = number_text(value)
+    if isinstance(value, bytes):
+        value = value.decode("latin-1")
+    if not isinstance(value, str):
+        return False
+    if value not in ("pcm", "lc3"):
+        raise ValueError('Encoder must be "pcm" or "lc3"')
+    return value == "lc3"
+
+
 def opt_integer(value: Any, default: int) -> int:
     """`lua_isnumber(v) ? lua_tointeger(v) : default`: a number, or a string
     that reads as one, is converted; anything else is ignored."""

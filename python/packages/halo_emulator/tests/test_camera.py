@@ -107,7 +107,7 @@ def test_vm_restart_drops_the_picture(emulator):
     assert lua("return frame.camera.image_ready()") is False
 
 
-def test_argument_types(lua):
+def test_argument_types(lua, emulator):
     assert err(lua, "frame.camera.read()") == (
         "bad argument #1 to 'read' (number expected, got no value)"
     )
@@ -118,16 +118,40 @@ def test_argument_types(lua):
     assert "number expected, got no value" in err(lua, f"{m}.set_ctrl(0)")
     assert "no integer representation" in err(lua, f"{m}.set_pipeline({{1.5}})")
     assert "no integer representation" in err(lua, f"{m}.op.convert({{}}, 1.5)")
-    assert err(lua, f"{m}.set_pipeline(5)") == "attempt to get length of a number value"
-    lua(f"{m}.set_ctrl(14, 0)")  # firmware's check lets one id past the end through
-    # (sic) the "max" firmware prints is the current pipeline's length
-    big = "local p = {} for i = 1, 33 do p[i] = 0 end "
-    assert err(lua, big + f"{m}.set_pipeline(p)") == "too many operations (33), max is 4"
+    assert err(lua, f"{m}.set_pipeline(5)") == (
+        "bad argument #1 to 'set_pipeline' (table expected, got number)"
+    )
+    assert err(lua, f"{m}.set_pipeline('abc')") == (
+        "bad argument #1 to 'set_pipeline' (table expected, got string)"
+    )
+    # 31 values fit: the device keeps the length in the 32nd slot
+    fill = "local p = {} for i = 1, %d do p[i] = 0 end "
+    lua(fill % 31 + f"{m}.set_pipeline(p)")
+    assert err(lua, fill % 32 + f"{m}.set_pipeline(p)") == (
+        "too many values (32), max is 31"
+    )
+    assert err(lua, fill % 40 + f"{m}.set_pipeline(p)") == (
+        "too many values (40), max is 31"
+    )
+    assert err(lua, f"{m}.set_pipeline({{2^40}})") == (
+        "value 1099511627776 not in range [-2147483648, 2147483647]"
+    )
+    assert err(lua, f"{m}.set_pipeline({{-2^40}})") == (
+        "value -1099511627776 not in range [-2147483648, 2147483647]"
+    )
+    # A bad value leaves the pipeline as it was
+    emulator._camera._pipeline = [1, 2]
+    err(lua, f"{m}.set_pipeline({{7, 2^40}})")
+    assert emulator._camera._pipeline == [1, 2]
     # capture: a string has no fields, so the defaults apply
     lua("frame.camera.power_save(false) frame.camera.capture('x')")
     lua("frame.camera.capture{resolution='640'}")
-    assert "number expected, got boolean" in err(lua, "frame.camera.capture{resolution=true}")
-    assert "string expected, got table" in err(lua, "frame.camera.capture{quality={}}")
+    assert err(lua, "frame.camera.capture{resolution=true}") == (
+        "bad field 'resolution' (number expected, got boolean)"
+    )
+    assert err(lua, "frame.camera.capture{quality={}}") == (
+        "bad field 'quality' (string expected, got table)"
+    )
 
 
 def test_read_serves_a_jpeg_and_read_raw_a_bayer_frame(lua):
@@ -191,7 +215,14 @@ def test_mpix_surface(lua):
         "return m.cid.BLACK_LEVEL, m.cid.COLOR_MATRIX_8, m.kernel.SHARPEN, m.fmt.JPEG"
     ) == (0, 13, 3, int.from_bytes(b"JPEG", "little"))
     lua("frame.camera.mpix.set_ctrl(frame.camera.mpix.cid.JPEG_QUALITY, 80)")
-    assert err(lua, "frame.camera.mpix.set_ctrl(99, 0)") == "CID value 99 out of range [0, 13]"
+    m = "frame.camera.mpix"
+    assert err(lua, f"{m}.set_ctrl(9999, 1)") == "CID value 9999 out of range [0, 13]"
+    assert err(lua, f"{m}.set_ctrl(-1, 1)") == "CID value -1 out of range [0, 13]"
+    lua(f"{m}.set_ctrl(13, 1)")
+    assert err(lua, f"{m}.set_ctrl(14, 1)") == "CID value 14 out of range [0, 13]"
+    assert err(lua, f"{m}.set_ctrl(0, 2^40)") == (
+        "value 1099511627776 not in range [-2147483648, 2147483647]"
+    )
     assert err(lua, "frame.camera.mpix.op.crop({}, 1)") == (
         "Expected 4 parameters for operation CROP, got 1"
     )

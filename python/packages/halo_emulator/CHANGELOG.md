@@ -76,9 +76,13 @@
   the values back with `tap_config()`
 * `frame.compression.decompress()` decodes one LZ4 block at a time into a
   `block_size` buffer with one callback per block, as firmware does. A block
-  larger than `block_size` now fails (the output was re-chunked), as do
-  stored blocks, and the errors are the firmware's ("decompression failed:
-  -21"). An error in the process function is re-raised as it is
+  larger than `block_size` now fails (the output was re-chunked), and the
+  errors are the firmware's: "decompression failed: -20" for truncated data,
+  -21 for data that is not an LZ4 frame, -22 for a corrupt or oversized
+  block, -134 for an unsupported frame. Stored blocks, linked blocks,
+  checksums (skipped, not verified), skippable frames and several frames in
+  a row are handled as firmware 0.8.34 handles them. An error in the process
+  function is re-raised as it is
 * `frame.bluetooth.send()` splits data into `max_length()`-byte packets,
   raises "not connected" when disconnected, and rejects values that are not
   strings or numbers (`send(nil)` sent the text "None")
@@ -88,10 +92,22 @@
   delivered. Events injected before `start()` or `connect()` are therefore
   lost: inject them after the script has started
 * The speaker has one owner: `frame.sound.play()` and `play_async()` return
-  `nil, "speaker is busy", -16` while another sound is playing, `play()` also
-  while a `frame.speaker` stream is running (`play_async()` returns true and
-  plays nothing, as on the device), and `frame.speaker.start{}` fails while a
-  sound plays
+  `nil, "speaker is busy", -16` while another sound is playing or a
+  `frame.speaker` stream is running, and `frame.speaker.start{}` fails while
+  a sound plays
+* Errors in a table field or array element name it, as firmware 0.8.34
+  does: "bad field 'quality' (string expected, got table)" from
+  `camera.capture{}`, `sound.play()` options and `imu.tap_config{}`, and
+  "bad point 3 (number expected, got string)" from `display.polygon()`
+* `frame.ancs.get_notification_attributes()` and `get_app_attributes()`
+  return `false, "not_subscribed"` when no notification callback is
+  registered, and `"not_permitted"` is a possible callback error (the phone's
+  user has not allowed notification sharing)
+* `frame.camera.mpix.set_pipeline()` takes at most 31 values ("too many
+  values (32), max is 31"), requires a table, and checks every value before
+  it changes the pipeline; `set_ctrl()` rejects ids outside 0-13 and values
+  outside 32 bits
+* `frame.imu.config{magnetometer={full_scale=N}}` is accepted
 * Callbacks run when firmware runs them: at the next Lua instruction after
   the event arrives. Before, they ran only inside `frame.sleep()` and
   `frame.yield()`. For existing scripts and tests this means:
@@ -140,8 +156,7 @@
   its positional arguments before its options, and `data` must be a string
 * `frame.display.power_save()` returns `true` until `power_save(false)` is
   called, as on a freshly booted device (it started `false`)
-* `frame.display.set_pan()` stores the values as given (as int8) instead of
-  clamping to ±50; `text()` stops at an embedded NUL and wraps the glyph
+* `frame.display.text()` stops at an embedded NUL and wraps the glyph
   advance at 8 bits
 * `frame.file` follows firmware's file module:
   * files are binary, and `f:read()` returns the line without its trailing
@@ -173,11 +188,11 @@
   table"), rejects `bit_depth=8` with the LC3 encoder, resets `aec` and
   `voice` to false when the field is left out, and uses the firmware's error
   text for gain and bitrate. Like firmware it stops a running stream before
-  reading the new config (a failed `start{}` leaves the microphone stopped),
-  treats any encoder other than `"lc3"` as PCM, and does not check
-  `channels`
+  reading the new config (a failed `start{}` leaves the microphone stopped).
+  An encoder other than `"pcm"` or `"lc3"` and a `channels` other than 1 or
+  2 are errors
 * `frame.speaker.start()` rejects any non-table argument (it only rejected
-  `nil`)
+  `nil`) and an encoder other than `"pcm"` or `"lc3"`
 * `frame.speaker.play()` in LC3 mode raises "Invalid LC3 data size" unless the
   payload is a whole number of frames
 * An error inside a button, tap or Bluetooth receive callback no longer stops
@@ -198,7 +213,7 @@
   not getters
 * Argument checks and error text follow firmware in `frame.sleep`,
   `light_sleep`, `standby` (negative and non-number values), `frame.time.*`
-  (types; `zone` parses as `sscanf` does), `imu.tap_config` (types, option
+  (types; `zone` takes `±H:MM` or `±HH:MM` and nothing else), `imu.tap_config` (types, option
   names, "failed to set threshold: -22", the order fields are applied in),
   `imu.config` (table required; accelerometer rate and range checked),
   `speaker.start{}` fields, `speaker.volume`, `speaker.play`,

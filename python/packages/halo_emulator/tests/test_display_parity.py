@@ -122,11 +122,11 @@ def test_bitmap_rules(emulator, lua):
     assert (19, 19) in lit(emulator)
 
 
-def test_set_pan_is_stored_as_int8_unclamped(lua):
-    lua("frame.display.set_pan(100, -100)")
-    assert lua("return frame.display.get_pan()") == (100, -100)
-    lua("frame.display.set_pan(200, 0)")
-    assert lua("return frame.display.get_pan()") == (-56, 0)
+def test_set_pan_is_limited_to_the_panel_range(lua):
+    lua("frame.display.set_pan(20, -30)")
+    assert lua("return frame.display.get_pan()") == (20, -30)
+    lua("frame.display.set_pan(200, -300)")
+    assert lua("return frame.display.get_pan()") == (50, -50)
 
 
 def test_power_save_is_on_at_boot(lua):
@@ -188,7 +188,10 @@ def test_integer_arguments_follow_lual_checkinteger(emulator, lua):
         "bad argument #3 to 'line' (number has no integer representation)"
     )
     assert err(lua, "frame.display.polygon({1, 2, 'x', 4}, 1)") == (
-        "bad argument #-1 to 'polygon' (number expected, got string)"
+        "bad point 3 (number expected, got string)"
+    )
+    assert err(lua, "frame.display.polygon({1, 2, 3.5, 4}, 1)") == (
+        "bad point 3 (number has no integer representation)"
     )
     big = "local p = {} for i = 1, 65 do p[i] = 1 end "
     assert err(lua, big + "frame.display.polygon(p, 1)") == (

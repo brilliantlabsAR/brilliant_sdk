@@ -288,13 +288,42 @@ def test_response_larger_than_the_buffer_is_too_large(emulator, lua):
     assert lua("return #LOG[#LOG][2].message") == 5
 
 
-def test_requests_without_a_subscription_time_out(emulator, lua):
+def test_attribute_requests_need_a_subscription(emulator, lua):
     lua("GOT = {} frame.ancs.attributes_callback(function(a) GOT[#GOT + 1] = a end)")
     emulator.set_ancs_available(True)
     uid = emulator.inject_ancs_notification("t", "m")
-    assert lua(f"return frame.ancs.get_notification_attributes({uid})") is True
+    # No notification callback, so not subscribed: refused at once
+    assert lua(f"return frame.ancs.get_notification_attributes({uid})") == (
+        False, "not_subscribed",
+    )
+    assert lua("return frame.ancs.get_app_attributes('com.apple.MobileSMS')") == (
+        False, "not_subscribed",
+    )
     pump(lua)
-    assert lua("return GOT[1].uid, GOT[1].error, GOT[1].title") == (uid, "timeout", None)
+    assert lua("return #GOT") == 0
+    # The refusal leaves no request in flight
+    lua("frame.ancs.notification_callback(function() end)")
+    assert lua(f"return frame.ancs.get_notification_attributes({uid})") is True
+    assert lua(f"return frame.ancs.get_notification_attributes({uid})") == (
+        False, "busy",
+    )
+    pump(lua)
+    assert lua("return GOT[1].uid, GOT[1].error") == (uid, None)
+    # Unsubscribing refuses requests again, also for a uid seen before
+    lua("frame.ancs.notification_callback(nil)")
+    assert lua(f"return frame.ancs.get_notification_attributes({uid})") == (
+        False, "not_subscribed",
+    )
+
+
+def test_not_permitted_error(emulator, lua):
+    # The phone refuses requests until its user allows notification sharing
+    lua(SETUP)
+    emulator.set_ancs_available(True)
+    emulator.inject_ancs_error("app_attributes", "not_permitted")
+    lua("frame.ancs.get_app_attributes('com.apple.MobileSMS')")
+    pump(lua)
+    assert lua("return LOG[#LOG][2].error") == "not_permitted"
 
 
 def test_app_identifier_is_checked_before_availability(lua):

@@ -397,7 +397,7 @@ firmware's host-side-compass stub.
 | `width()` / `height()` | Returns 256 |
 | `brightness([value])` | Get/set brightness percent (0-100) |
 | `set_brightness(v)` / `get_brightness()` | Level -2..2 ↔ 10/25/50/75/100 % |
-| `set_pan(x, y)` / `get_pan()` | Pan offset; stored and read back as given (the panel limits the shift to ±50) |
+| `set_pan(x, y)` / `get_pan()` | Pan offset, limited to ±50 |
 | `power_save([enable])` | Tracks state (getter returns it; `true` after boot, as on the device); rendering not gated |
 
 Lines, rectangles, circles and polygons are ports of the firmware's drawing
@@ -451,8 +451,8 @@ connects it, and `emu.inject_ancs_notification(title, message, ...)` posts
 notification and returns its uid. The phone keeps what it was given, so a
 script that subscribes later is sent it with `pre_existing=true`, and
 `get_notification_attributes()` returns its text (while subscribed:
-without a notification callback the two get requests end in `"timeout"`,
-as they would on a device, though at once rather than after 15 s).
+without a notification callback the two get requests return
+`false, "not_subscribed"`, as on a device).
 `emu.set_ancs_app_name(id, name)` supplies app display names,
 `emu.inject_ancs_error(request, error)` makes the next request fail, and
 `emu.get_ancs_actions()` lists the actions the script performed. Requests

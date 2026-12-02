@@ -19,6 +19,9 @@ from PIL import Image, ImageDraw
 
 from halo_emulator.stubs._lua import (
     check_integer,
+    check_integer_named,
+    check_string_named,
+    check_table,
     is_number,
     is_table,
     lua_typename,
@@ -119,8 +122,6 @@ def _to_bayer(img: Image.Image) -> bytes:
     return bytes(out)
 
 
-# Operations in the pipeline firmware installs at boot
-_MPIX_DEFAULT_PIPELINE_LEN = 4
 
 
 def _check_int(value: Any, arg: int, func: str) -> int:
@@ -151,9 +152,8 @@ class CameraStub:
         self._raw_pos: int = 0
         self._capture_error: tuple[str, int] | None = None
         self._next_capture_error: tuple[str, int] | None = None
-        self._ctrls: list[int] = [0] * (len(_MPIX_CIDS) + 1)
+        self._ctrls: list[int] = [0] * len(_MPIX_CIDS)
         self._pipeline: list[int] = []
-        self._pipeline_len: int = _MPIX_DEFAULT_PIPELINE_LEN
 
     def reset(self) -> None:
         """VM start: the camera is asleep again and the last picture is
@@ -163,7 +163,6 @@ class CameraStub:
         self._jpeg, self._jpeg_pos = b"", 0
         self._raw, self._raw_pos = None, 0
         self._capture_error = None
-        self._pipeline_len = _MPIX_DEFAULT_PIPELINE_LEN
 
     # ---- called from Python (test / host) ----
 
@@ -228,18 +227,10 @@ class CameraStub:
         else:
             resolution, quality = cfg["resolution"], cfg["quality"]
         if resolution is not None:
-            if _check_int(resolution, -1, "capture") != WIDTH:
+            if check_integer_named(resolution, "field 'resolution'") != WIDTH:
                 raise ValueError("camera resolution not supported")
         if quality is not None:
-            if isinstance(quality, bytes):
-                quality = quality.decode("latin-1")
-            elif is_number(quality):
-                quality = str(quality)
-            elif not isinstance(quality, str):
-                raise TypeError(
-                    "bad argument #-1 to 'capture' (string expected, got "
-                    f"{lua_typename(quality)})"
-                )
+            quality = check_string_named(quality, "field 'quality'")
             if quality not in _QUALITY:
                 raise ValueError(
                     "quality must be either VERY_HIGH, HIGH, MEDIUM, LOW "
@@ -299,40 +290,35 @@ class CameraStub:
 
     def mpix_set_ctrl(self, cid: Any = None, value: Any = None) -> None:
         cid = _check_int(cid, 1, "set_ctrl")
-        # firmware's check lets one id past the end through
-        if cid < 0 or cid > len(_MPIX_CIDS):
+        if not 0 <= cid < len(_MPIX_CIDS):
             raise ValueError(
                 f"CID value {cid} out of range [0, {len(_MPIX_CIDS) - 1}]"
             )
-        self._ctrls[cid] = _check_int(value, 2, "set_ctrl")
+        value = _check_int(value, 2, "set_ctrl")
+        if not _INT32_MIN <= value <= _INT32_MAX:
+            raise ValueError(
+                f"value {value} not in range [{_INT32_MIN}, {_INT32_MAX}]"
+            )
+        self._ctrls[cid] = value
 
     def mpix_set_pipeline(self, pipeline: Any = None) -> None:
-        if isinstance(pipeline, (str, bytes)):
-            values: list[Any] = []  # #str is a number; its items are nil
-            count = len(pipeline)
-        elif not is_table(pipeline):
-            raise TypeError(
-                f"attempt to get length of a {lua_typename(pipeline)} value"
-            )
-        else:
-            count = len(pipeline)
-            values = [pipeline[i] for i in range(1, min(count, 32) + 1)]
-        if count > _MPIX_PIPELINE_SIZE:
-            # (sic) firmware reports the current pipeline's length as the
-            # maximum, not the limit of 32
+        check_table(pipeline, 1, "set_pipeline")
+        count = len(pipeline)
+        # The device's buffer keeps the length in its first element
+        if count > _MPIX_PIPELINE_SIZE - 1:
             raise ValueError(
-                f"too many operations ({count}), max is {self._pipeline_len}"
+                f"too many values ({count}), max is {_MPIX_PIPELINE_SIZE - 1}"
             )
+        # Every value is checked before the pipeline changes
         ints = []
-        for v in values + [None] * (count - len(values)):
-            v = _check_int(v, -1, "set_pipeline")
+        for i in range(1, count + 1):
+            v = _check_int(pipeline[i], -1, "set_pipeline")
             if not _INT32_MIN <= v <= _INT32_MAX:
                 raise ValueError(
                     f"value {v} not in range [{_INT32_MIN}, {_INT32_MAX}]"
                 )
             ints.append(v)
         self._pipeline = ints
-        self._pipeline_len = len(ints)
 
     def mpix_get_stats(self) -> Any:
         """Statistics of the last frame; the emulator computes none."""

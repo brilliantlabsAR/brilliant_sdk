@@ -14,6 +14,7 @@ from typing import Any, Callable
 
 from halo_emulator.stubs import _lua
 from halo_emulator.stubs._lua import (
+    check_encoder,
     check_integer,
     check_table,
     is_number,
@@ -115,8 +116,7 @@ class MicrophoneStub:
             with self._buffer_lock:
                 self._buffer.clear()
 
-        # Any encoder other than "lc3" is PCM
-        use_lc3 = cfg["encoder"] in ("lc3", b"lc3")
+        use_lc3 = check_encoder(cfg["encoder"])
 
         sample_rate = opt_integer(cfg["sample_rate"], 8000)
         if sample_rate not in (8000, 16000):
@@ -130,8 +130,8 @@ class MicrophoneStub:
                 "Bit depth applies to PCM only (LC3 encodes 16-bit input)"
             )
 
-        # (channels is read but not checked here: a count the driver
-        # rejects fails later, which the emulator does not model)
+        if opt_integer(cfg["channels"], 1) not in (1, 2):
+            raise ValueError("Channels must be 1 or 2")
 
         # Without a gain field the stream uses the gain saved by gain(n)
         saved = _DEFAULT_GAIN if self._saved_gain is None else self._saved_gain
@@ -168,10 +168,9 @@ class MicrophoneStub:
             # Reported once, by the first read after a phone took the mic
             self._taken_over = False
             raise RuntimeError("Microphone taken over by LE Audio")
-        if n == 0 or n % 2 != 0:
+        if n <= 0 or n % 2 != 0:
             raise ValueError("Bytes must be positive and even")
-        # The count is unsigned on firmware, so a negative one is huge
-        if n < 0 or n > 4096:
+        if n > 4096:
             raise ValueError("Bytes exceeds maximum of 4096")
         if not self._streaming:
             return None
@@ -316,11 +315,11 @@ class MicrophoneStub:
         threshold: Any = None,
         silent_period: Any = None,
     ) -> None:
-        # The previous callback is dropped first, so a call that fails
-        # leaves none registered
-        self._aad_cb = None
-        _lua.check_callback(func, "Expected function or nil")
+        # Everything is checked before the callback is replaced, so a call
+        # that fails leaves the previous one registered
+        _lua.check_callback(func)
         if func is None:
+            self._aad_cb = None
             return
         threshold = opt_integer(threshold, 90)
         if not 60 <= threshold <= 100:

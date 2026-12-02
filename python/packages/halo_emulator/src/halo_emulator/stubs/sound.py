@@ -11,7 +11,7 @@ import time
 from typing import Any
 
 from halo_emulator.stubs import _lua
-from halo_emulator.stubs._lua import check_integer, check_table
+from halo_emulator.stubs._lua import check_integer_named, check_table
 
 # Preset table from firmware sfxr.c
 SOUND_PRESETS = ("pickup", "laser", "explosion", "powerup", "hit", "jump", "blip")
@@ -36,7 +36,9 @@ class SoundStub:
             def field(name: str, default: int) -> int:
                 # luaL_checkinteger on the field: nil keeps the default
                 value = opts[name]
-                return default if value is None else check_integer(value, -1, func)
+                if value is None:
+                    return default
+                return check_integer_named(value, f"field '{name}'")
 
             field("seed", 0)  # checked; the emulator synthesizes nothing
             sample_rate = field("sample_rate", sample_rate)
@@ -66,25 +68,17 @@ class SoundStub:
             duration_ms = 1000
         if volume < 0:
             volume = 20
-        bad_args = duration_ms > 10000 or volume > 100
-        unknown = name not in SOUND_PRESETS
-        # play looks the preset up first; play_async checks the options first
-        if func == "play":
-            bad_args = bad_args and not unknown
-        if bad_args:
-            return (None, "invalid sound arguments", _EINVAL)
-        if unknown:
+        # The preset name is looked up before the options are checked
+        if name not in SOUND_PRESETS:
             return (None, "unknown sound preset", _ENOENT)
+        if duration_ms > 10000 or volume > 100:
+            return (None, "invalid sound arguments", _EINVAL)
         # One owner at a time: a frame.speaker stream or a sound that is
         # still playing keeps the speaker
         if self.is_playing():
             return (None, "speaker is busy", _EBUSY)
         if self._speaker is not None and self._speaker._streaming:
-            if func == "play":
-                return (None, "speaker is busy", _EBUSY)
-            # play_async only queues the sound; its worker then fails to
-            # get the speaker and plays nothing, without telling Lua
-            return None
+            return (None, "speaker is busy", _EBUSY)
         self._playing_until = time.monotonic() + duration_ms / 1000.0
         return None  # success; duration already armed
 

@@ -69,21 +69,13 @@ class ImuStub:
         _lua.check_callback(func)
         self._tap_cb = func
 
-    def _check_option(self, value: Any, options: tuple[str, ...]) -> str:
-        """luaL_checkoption(L, -1, NULL, options)."""
-        if _lua.is_number(value):
-            value = _lua.number_text(value)
-        if isinstance(value, bytes):
-            value = value.decode("latin-1")
-        if not isinstance(value, str):
-            raise TypeError(
-                "bad argument #-1 to 'tap_config' "
-                f"(string expected, got {_lua.lua_typename(value)})"
-            )
+    @staticmethod
+    def _check_option(value: Any, field: str, options: tuple[str, ...]) -> str:
+        """halo_lua_check_option: the field must be one of `options`."""
+        what = f"field '{field}'"
+        value = _lua.check_string_named(value, what)
         if value not in options:
-            raise ValueError(
-                f"bad argument #-1 to 'tap_config' (invalid option '{value}')"
-            )
+            raise ValueError(f"bad {what} (invalid option '{value}')")
         return value
 
     def tap_config(self, options: Any = None) -> Any:
@@ -101,10 +93,10 @@ class ImuStub:
             raise TypeError("expected table or nil")
         mode = options["mode"]
         if mode is not None:
-            self._tap_config["mode"] = self._check_option(mode, _TAP_MODES)
+            self._tap_config["mode"] = self._check_option(mode, "mode", _TAP_MODES)
         axis = options["axis"]
         if axis is not None:
-            self._tap_config["axis"] = self._check_option(axis, _TAP_AXES)
+            self._tap_config["axis"] = self._check_option(axis, "axis", _TAP_AXES)
         for key in _TAP_CONFIG_KEYS:
             val = options[key]
             if val is None:
@@ -161,13 +153,9 @@ class ImuStub:
                     raise ValueError(
                         f"failed to set accelerometer {label}: -22"
                     )
-        magnetometer = options["magnetometer"]
-        if _lua.is_table(magnetometer) and _lua.is_number(
-            _lua._str_to_number(magnetometer["full_scale"])
-        ):
-            # The magnetometer driver has no settable range (-ENOTSUP);
-            # its sampling frequency is accepted
-            raise ValueError("failed to set magnetometer full scale: -134")
+        # The magnetometer takes any sampling frequency and full scale: the
+        # driver picks the nearest setting it has. Readings injected with
+        # set_compass() are returned as given, whatever the range.
 
     # ---- called from event dispatch (Lua thread) ----
 
