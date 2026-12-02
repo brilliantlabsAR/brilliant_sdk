@@ -1,0 +1,57 @@
+name: Python tests
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - 'python/**'
+      # Read by packages/brilliant_msg/tests/test_imu_compass_display_clear.py
+      - 'flutter/packages/simple_brilliant_app/example/imu_compass/assets/frame_app.lua'
+      - '.github/workflows/python-tests.yml'
+  pull_request:
+    paths:
+      - 'python/**'
+      # Read by packages/brilliant_msg/tests/test_imu_compass_display_clear.py
+      - 'flutter/packages/simple_brilliant_app/example/imu_compass/assets/frame_app.lua'
+      - '.github/workflows/python-tests.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: python-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: pytest (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest version the packages support, and the newest
+        # (halo-emulator switches from pygame to pygame-ce at 3.14)
+        python-version: ["3.10", "3.14"]
+    defaults:
+      run:
+        working-directory: python
+    env:
+      UV_PYTHON: ${{ matrix.python-version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: python/uv.lock
+
+      - name: Install the workspace
+        run: uv sync --all-packages --all-extras --locked
+
+      # Hardware-free: tests that need a device are skipped unless
+      # BRILLIANT_DEVICE=1
+      - name: Run tests
+        run: uv run pytest
