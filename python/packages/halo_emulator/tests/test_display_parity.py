@@ -40,7 +40,7 @@ def test_fractional_coordinates_are_an_error(lua):
     )
     # An integral float is fine
     lua("frame.display.set_pixel(128.0, 256 / 2, 0xFFFFFF)")
-    assert err(lua, "frame.display.text(nil, 1, 1)") == (
+    assert err(lua, "frame.display.text()") == (
         "bad argument #1 to 'text' (string expected, got no value)"
     )
 
@@ -136,3 +136,70 @@ def test_text_stops_at_nul(emulator, lua):
     lua("frame.display.clear()")
     lua("frame.display.text('A\\0BCDEF', 1, 1)")
     assert lit(emulator) == one
+
+
+# ------------------------------------------------------------ review cases
+
+@pytest.mark.parametrize("points,count,pixel,lit_", [
+    # Firmware computes the edges in 32-bit floats; doubles differ here
+    ("67,127,204,201,255,42", 12940, (65, 126), True),
+    ("78,251,216,21,40,161", None, (89, 230), False),
+])
+def test_triangle_fill_uses_float32_edges(emulator, lua, points, count, pixel, lit_):
+    lua(f"frame.display.polygon({{{points}}}, {WHITE})")
+    pixels = lit(emulator)
+    assert (pixel in pixels) is lit_
+    if count is not None:
+        assert len(pixels) == count
+
+
+def test_flat_triangle(emulator, lua):
+    lua(f"frame.display.polygon({{6, 6, 10, 6, 8, 6}}, {WHITE})")
+    assert lit(emulator) == set()
+    lua(f"frame.display.polygon({{1, 6, 10, 6, 8, 6}}, {WHITE})")
+    assert lit(emulator) == {(0, 5)}
+
+
+def test_bitmap_reads_its_arguments_first(lua):
+    assert err(lua, "frame.display.bitmap(1.5, 1, 8, 99, 0, 'a', {x_scale=0})") == (
+        "bad argument #1 to 'bitmap' (number has no integer representation)"
+    )
+    assert err(lua, "frame.display.bitmap(1, 1, 8, 2, 0, {})") == (
+        "bad argument #6 to 'bitmap' (string expected, got table)"
+    )
+    assert err(lua, "frame.display.bitmap(1, 1, 8)") == (
+        "bad argument #4 to 'bitmap' (number expected, got no value)"
+    )
+    assert err(lua, "frame.display.bitmap(1, 1, 8, 2, 0, 'a', {x_scale=1e30})") == (
+        "scale factors must be positive integers"
+    )
+
+
+def test_integer_arguments_follow_lual_checkinteger(emulator, lua):
+    lua(f"frame.display.set_pixel('10', 10, {WHITE})")  # numeric string
+    lua(f"frame.display.set_pixel(4294967296 + 20, 20, {WHITE})")  # cut to 32 bits
+    assert lit(emulator) == {(9, 9), (19, 19)}
+    assert err(lua, "frame.display.line(1, 1, 1e30, 5, 1)") == (
+        "bad argument #3 to 'line' (number has no integer representation)"
+    )
+    assert err(lua, "frame.display.polygon({1, 2, 'x', 4}, 1)") == (
+        "bad argument #-1 to 'polygon' (number expected, got string)"
+    )
+    big = "local p = {} for i = 1, 65 do p[i] = 1 end "
+    assert err(lua, big + "frame.display.polygon(p, 1)") == (
+        "too many polygon points (max 64)"
+    )
+
+
+def test_text_formats_a_number_as_lua_does(emulator, lua):
+    lua("frame.display.text('0.3', 1, 1)")
+    expected = lit(emulator)
+    lua("frame.display.clear()")
+    lua("frame.display.text(0.1 + 0.2, 1, 1)")
+    assert lit(emulator) == expected
+
+
+def test_rect_without_size_draws_nothing(emulator, lua):
+    lua(f"frame.display.rect(10, 10, 0, 5, {WHITE}, true)")
+    lua(f"frame.display.rect(10, 10, 5, -1, {WHITE})")
+    assert lit(emulator) == set()

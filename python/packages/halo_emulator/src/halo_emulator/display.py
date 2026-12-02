@@ -7,6 +7,7 @@ Dogica GFX fonts, 1-based coordinates low-clamped to 1.
 from __future__ import annotations
 
 import math
+import struct
 import threading
 from typing import Sequence
 
@@ -18,7 +19,7 @@ from halo_emulator.stubs._lua import (
     check_table,
     is_number,
     lua_typename,
-    to_integer,
+    opt_integer,
     truthy,
 )
 
@@ -123,6 +124,30 @@ def _unpack_4bit(data: bytes) -> list[int]:
 def _low_clamp(v: int) -> int:
     """Firmware clamps 1-based coordinates low to 1 (no high clamp)."""
     return 1 if v < 1 else v
+
+
+def _c_int(value: object, arg: int, func: str) -> int:
+    """`int v = luaL_checkinteger(L, n)`: checked, then cut to 32 bits."""
+    v = check_integer(value, arg, func)
+    return (v + 0x80000000) % 0x100000000 - 0x80000000
+
+
+def _f32(v: float) -> float:
+    """Round to a 32-bit float, as each firmware float operation does."""
+    try:
+        return struct.unpack("f", struct.pack("f", v))[0]
+    except OverflowError:
+        return math.inf if v > 0 else -math.inf
+
+
+def _lua_number_text(v: object) -> str:
+    """A number as Lua's tostring prints it (%d, or %.14g)."""
+    if isinstance(v, float):
+        text = "%.14g" % v
+        if text.lstrip("-").isdigit():
+            text += ".0"
+        return text
+    return str(v)
 
 
 def _clip_round(v: float, limit: int) -> int:
@@ -306,7 +331,8 @@ class DisplayBuffer:
         ty_start, ty_end = max(cy - r, 0), min(cy + r, HEIGHT - 1)
         if filled:
             for ty in range(ty_start, ty_end + 1):
-                chord = math.isqrt(r * r - (ty - cy) ** 2)
+                # truncated double sqrt, as firmware computes it
+                chord = int(math.sqrt(float(r * r - (ty - cy) ** 2)))
                 start_x, end_x = max(cx - chord, 0), min(cx + chord, WIDTH - 1)
                 if start_x <= end_x:
                     self._canvas_line(start_x, ty, end_x, ty, fill)
@@ -351,70 +377,81 @@ class DisplayBuffer:
             for i in range(count):
                 self._canvas_line(*pts[i], *pts[(i + 1) % count], fill)
             return
-        top, mid, bot = sorted(pts, key=lambda p: p[1])
+        top, mid, bot = pts
+        if top[1] > mid[1]:
+            top, mid = mid, top
+        if top[1] > bot[1]:
+            top, bot = bot, top
+        if mid[1] > bot[1]:
+            mid, bot = bot, mid
         min_y, max_y = top[1], bot[1]
         if min_y >= HEIGHT or max_y < 0:
             return
         min_y, max_y = max(min_y, 0), min(max_y, HEIGHT - 1)
-        slope_top = (mid[0] - top[0]) / (mid[1] - top[1]) if mid[1] != top[1] else 0.0
-        slope_bot = (bot[0] - mid[0]) / (bot[1] - mid[1]) if bot[1] != mid[1] else 0.0
-        if bot[1] == top[1]:
-            # firmware divides by zero here (flat triangle): one scanline
-            # from the first vertex to itself
-            slope_right = 0.0
-        else:
-            slope_right = (bot[0] - top[0]) / (bot[1] - top[1])
+        # 32-bit float arithmetic, one rounding per operation: doubles put
+        # edge pixels of roughly one triangle in twelve somewhere else
+        slope_top = slope_bot = 0.0
+        if mid[1] != top[1]:
+            slope_top = _f32((mid[0] - top[0]) / (mid[1] - top[1]))
+        if bot[1] != mid[1]:
+            slope_bot = _f32((bot[0] - mid[0]) / (bot[1] - mid[1]))
+        # All three points on one row: firmware divides by zero, and the
+        # resulting NaN right edge converts to 0
+        flat = bot[1] == top[1]
+        slope_right = 0.0 if flat else _f32((bot[0] - top[0]) / (bot[1] - top[1]))
         for y in range(min_y, max_y + 1):
             if mid[1] < y <= bot[1]:
-                x_left = mid[0] + slope_bot * (y - mid[1])
+                x_left = _f32(mid[0] + _f32(slope_bot * (y - mid[1])))
             else:
-                x_left = top[0] + slope_top * (y - top[1])
-            x_right = top[0] + slope_right * (y - top[1])
-            if x_left > x_right:
+                x_left = _f32(top[0] + _f32(slope_top * (y - top[1])))
+            x_right = _f32(top[0] + _f32(slope_right * (y - top[1])))
+            if flat:
+                x_right = 0.0
+            elif x_left > x_right:
                 x_left, x_right = x_right, x_left
             start_x, end_x = max(int(x_left), 0), min(int(x_right), WIDTH - 1)
             if start_x <= end_x:
                 self._canvas_line(start_x, y, end_x, y, fill)
 
-    def set_pixel(self, x: int, y: int = None, color: int = None) -> None:
-        px = _low_clamp(check_integer(x, 1, "set_pixel")) - 1
-        py = _low_clamp(check_integer(y, 2, "set_pixel")) - 1
-        rgb = _rgb_from_int(check_integer(color, 3, "set_pixel"))
+    def set_pixel(self, x: int = None, y: int = None, color: int = None) -> None:
+        px = _low_clamp(_c_int(x, 1, "set_pixel")) - 1
+        py = _low_clamp(_c_int(y, 2, "set_pixel")) - 1
+        rgb = _rgb_from_int(_c_int(color, 3, "set_pixel"))
         self._plot(px, py, rgb + (255,))
 
     def line(
-        self, x0: int, y0: int = None, x1: int = None, y1: int = None,
+        self, x0: int = None, y0: int = None, x1: int = None, y1: int = None,
         color: int = None,
     ) -> None:
         c = [
-            _low_clamp(check_integer(v, i, "line")) - 1
+            _low_clamp(_c_int(v, i, "line")) - 1
             for i, v in enumerate((x0, y0, x1, y1), start=1)
         ]
-        rgb = _rgb_from_int(check_integer(color, 5, "line"))
+        rgb = _rgb_from_int(_c_int(color, 5, "line"))
         self._canvas_line(*c, rgb + (255,))
 
     def rect(
-        self, x: int, y: int = None, w: int = None, h: int = None,
+        self, x: int = None, y: int = None, w: int = None, h: int = None,
         color: int = None, filled: object = False,
     ) -> None:
-        x0 = _low_clamp(check_integer(x, 1, "rect")) - 1
-        y0 = _low_clamp(check_integer(y, 2, "rect")) - 1
-        w = check_integer(w, 3, "rect")
-        h = check_integer(h, 4, "rect")
-        rgb = _rgb_from_int(check_integer(color, 5, "rect"))
+        x0 = _low_clamp(_c_int(x, 1, "rect")) - 1
+        y0 = _low_clamp(_c_int(y, 2, "rect")) - 1
+        w = _c_int(w, 3, "rect")
+        h = _c_int(h, 4, "rect")
+        rgb = _rgb_from_int(_c_int(color, 5, "rect"))
         self._canvas_rect(x0, y0, w, h, rgb + (255,), truthy(filled))
 
     def circle(
-        self, cx: int, cy: int = None, r: int = None, color: int = None,
+        self, cx: int = None, cy: int = None, r: int = None, color: int = None,
         filled: object = False,
     ) -> None:
-        cx0 = _low_clamp(check_integer(cx, 1, "circle")) - 1
-        cy0 = _low_clamp(check_integer(cy, 2, "circle")) - 1
-        r = check_integer(r, 3, "circle")
-        rgb = _rgb_from_int(check_integer(color, 4, "circle"))
+        cx0 = _low_clamp(_c_int(cx, 1, "circle")) - 1
+        cy0 = _low_clamp(_c_int(cy, 2, "circle")) - 1
+        r = _c_int(r, 3, "circle")
+        rgb = _rgb_from_int(_c_int(color, 4, "circle"))
         self._canvas_circle(cx0, cy0, r, rgb + (255,), truthy(filled))
 
-    def polygon(self, points: object, color: int = None) -> None:
+    def polygon(self, points: object = None, color: int = None) -> None:
         """Draw a polygon: a triangle is filled, two points are a segment,
         and four or more points are an outline (as on firmware).
 
@@ -426,10 +463,16 @@ class DisplayBuffer:
         else:
             check_table(points, 1, "polygon")
             values = [points[i] for i in range(1, len(points) + 1)]  # type: ignore[index]
-        rgb = _rgb_from_int(check_integer(color, 2, "polygon"))
+        rgb = _rgb_from_int(_c_int(color, 2, "polygon"))
         if len(values) > 64:
             raise ValueError("too many polygon points (max 64)")
-        flat = [_low_clamp(check_integer(v, 1, "polygon")) - 1 for v in values]
+        flat = []
+        for v in values:
+            if v is None:
+                raise TypeError(
+                    "bad argument #-1 to 'polygon' (number expected, got nil)"
+                )
+            flat.append(_low_clamp(_c_int(v, -1, "polygon")) - 1)
         coords = [(flat[i], flat[i + 1]) for i in range(0, len(flat) - 1, 2)]
         self._canvas_polygon(coords, rgb + (255,))
 
@@ -523,10 +566,10 @@ class DisplayBuffer:
         return (glyph.x_advance * mult) & 0xFF
 
     def text(
-        self, txt: str, x: int = None, y: int = None, color: int = None
+        self, txt: str = None, x: int = None, y: int = None, color: int = None
     ) -> None:
         if is_number(txt):
-            txt = str(txt)
+            txt = _lua_number_text(txt)
         if isinstance(txt, bytes):
             txt = txt.decode("latin-1")
         if not isinstance(txt, str):
@@ -534,10 +577,10 @@ class DisplayBuffer:
             raise TypeError(
                 f"bad argument #1 to 'text' (string expected, got {got})"
             )
-        px = _low_clamp(check_integer(x, 2, "text")) - 1
-        py = _low_clamp(check_integer(y, 3, "text")) - 1
+        px = _low_clamp(_c_int(x, 2, "text")) - 1
+        py = _low_clamp(_c_int(y, 3, "text")) - 1
         rgb = _rgb_from_int(
-            0xFFFFFF if color is None else check_integer(color, 4, "text")
+            0xFFFFFF if color is None else _c_int(color, 4, "text")
         )
         font = FONT_LIST[self._font_id][1]
         # A C string: drawing stops at an embedded NUL
@@ -545,12 +588,12 @@ class DisplayBuffer:
             px += self._draw_gfx_char(font, self._font_mult, ord(ch), px, py, rgb)
 
     def char(
-        self, codepoint: int, x: int = None, y: int = None, color: int = None
+        self, codepoint: int = None, x: int = None, y: int = None, color: int = None
     ) -> None:
-        codepoint = check_integer(codepoint, 1, "char")
-        px = _low_clamp(check_integer(x, 2, "char")) - 1
-        py = _low_clamp(check_integer(y, 3, "char")) - 1
-        rgb = _rgb_from_int(check_integer(color, 4, "char"))
+        codepoint = _c_int(codepoint, 1, "char") & 0xFFFF
+        px = _low_clamp(_c_int(x, 2, "char")) - 1
+        py = _low_clamp(_c_int(y, 3, "char")) - 1
+        rgb = _rgb_from_int(_c_int(color, 4, "char"))
         font = FONT_LIST[self._font_id][1]
         self._draw_gfx_char(font, self._font_mult, codepoint, px, py, rgb)
 
@@ -558,19 +601,31 @@ class DisplayBuffer:
 
     def bitmap(
         self,
-        x: int, y: int,
-        width: int,
-        color_format: int,
-        palette_offset: int,
-        data: object,
+        x: int = None, y: int = None,
+        width: int = None,
+        color_format: int = None,
+        palette_offset: int = None,
+        data: object = None,
         opts: object = None,
     ) -> None:
         """Draw an indexed-color or RGB888 bitmap."""
-        # Decode data from lupa/Lua string to bytes
+        # All positional arguments are read (and type-checked) first
+        bx = _low_clamp(_c_int(x, 1, "bitmap")) - 1
+        by = _low_clamp(_c_int(y, 2, "bitmap")) - 1
+        w = _c_int(width, 3, "bitmap")
+        fmt = _c_int(color_format, 4, "bitmap")
+        offset = 0 if palette_offset is None else _c_int(palette_offset, 5, "bitmap")
         if isinstance(data, (bytes, bytearray)):
             raw = bytes(data)
+        elif isinstance(data, str):
+            raw = data.encode("latin-1")
+        elif is_number(data):
+            raw = _lua_number_text(data).encode("latin-1")
         else:
-            raw = str(data).encode("latin-1")
+            got = "no value" if data is None else lua_typename(data)
+            raise TypeError(
+                f"bad argument #6 to 'bitmap' (string expected, got {got})"
+            )
 
         x_scale = 1
         y_scale = 1
@@ -580,14 +635,12 @@ class DisplayBuffer:
             # lua_tointeger: a non-number is ignored, 2.5 becomes 0
             try:
                 xs = opts.x_scale  # type: ignore[union-attr]
-                if is_number(xs):
-                    x_scale = to_integer(xs)
+                x_scale = opt_integer(xs, x_scale)
             except AttributeError:
                 pass
             try:
                 ys = opts.y_scale  # type: ignore[union-attr]
-                if is_number(ys):
-                    y_scale = to_integer(ys)
+                y_scale = opt_integer(ys, y_scale)
             except AttributeError:
                 pass
             try:
@@ -605,20 +658,12 @@ class DisplayBuffer:
         if x_scale > WIDTH or y_scale > HEIGHT:
             raise ValueError("scale factors must not exceed the display size")
 
-        fmt = check_integer(color_format, 4, "bitmap")
         if fmt not in (0, 2, 4, 16):
             raise ValueError(f"unsupported color format: {fmt}. Must be 0, 2, 4, or 16")
 
-        offset = (
-            0 if palette_offset is None
-            else check_integer(palette_offset, 5, "bitmap")
-        )
         if offset < 0 or offset > 15:
             raise ValueError("palette_offset must be between 0 and 15")
 
-        bx = _low_clamp(check_integer(x, 1, "bitmap")) - 1
-        by = _low_clamp(check_integer(y, 2, "bitmap")) - 1
-        w = check_integer(width, 3, "bitmap")
         if w < 1 or w > 32767:
             raise ValueError("width must be between 1 and 32767")
 
@@ -710,11 +755,11 @@ class DisplayBuffer:
         self._brightness_percent = value
         return None
 
-    def set_pan(self, x: int, y: int = None) -> None:
+    def set_pan(self, x: int = None, y: int = None) -> None:
         # Stored as int8 and read back as stored; only the panel driver
         # limits the shift it applies (to +/-50)
-        self._pan_x = (check_integer(x, 1, "set_pan") + 128) % 256 - 128
-        self._pan_y = (check_integer(y, 2, "set_pan") + 128) % 256 - 128
+        self._pan_x = (_c_int(x, 1, "set_pan") + 128) % 256 - 128
+        self._pan_y = (_c_int(y, 2, "set_pan") + 128) % 256 - 128
 
     def get_pan(self) -> tuple[int, int]:
         return (self._pan_x, self._pan_y)
