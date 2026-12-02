@@ -11,6 +11,10 @@ class CompressionStub:
     def process_function(self, func: Callable | None) -> None:
         self._process_fn = func
 
+    def reset(self) -> None:
+        """VM start: the firmware drops the process function."""
+        self._process_fn = None
+
     def decompress(self, data: object, block_size: int) -> None:
         import lz4.frame as lz4f
 

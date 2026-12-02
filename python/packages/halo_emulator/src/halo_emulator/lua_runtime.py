@@ -1,9 +1,10 @@
 """Build the lupa Lua 5.4 runtime and register all frame.* stubs."""
 from __future__ import annotations
 
+import inspect
 import threading
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import lupa.lua54 as lupa
 
@@ -17,8 +18,83 @@ from halo_emulator.stubs.imu import ImuStub
 from halo_emulator.stubs.microphone import MicrophoneStub
 from halo_emulator.stubs.sound import SoundStub
 from halo_emulator.stubs.speaker import SpeakerStub
-from halo_emulator.stubs.system import SystemStub
+from halo_emulator.stubs.system import (
+    EmulatorRestartException,
+    EmulatorStopException,
+    SystemStub,
+)
 from halo_emulator.stubs.time_stubs import TimeStub
+
+
+# Lua half of the stub guard: turns a failed call into a plain Lua error.
+# Level 0 adds no position, as luaL_error from a C function adds none.
+_GUARD_LUA = """
+return function(guard)
+    return function(...)
+        local r = table.pack(guard(...))
+        if r[1] then
+            return table.unpack(r, 2, r.n)
+        end
+        error(r[2], 0)
+    end
+end
+"""
+
+
+def _max_positional(fn: Callable) -> int | None:
+    """How many positional arguments *fn* takes, or None if unbounded."""
+    try:
+        params = inspect.signature(fn).parameters.values()
+    except (TypeError, ValueError):
+        return None
+    if any(p.kind is p.VAR_POSITIONAL for p in params):
+        return None
+    return sum(
+        1 for p in params
+        if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)
+    )
+
+
+def _make_guard(fn: Callable, system: SystemStub) -> Callable:
+    """Python half of the stub guard.
+
+    Makes a stub behave like the firmware's C function when it is called
+    from Lua: an exception becomes a Lua error whose value is a string (so
+    `pcall` hands the app a string, not a Python object), and arguments
+    beyond the ones the function takes are ignored. A stop or restart is
+    not an error: it unwinds the script, and is raised again by every later
+    frame.* call if the script caught it with pcall.
+    """
+    max_args = _max_positional(fn)
+
+    def guard(*args: Any) -> tuple:
+        if system._interrupt is not None:
+            raise system._interrupt
+        if max_args is not None and len(args) > max_args:
+            args = args[:max_args]
+        try:
+            result = fn(*args)
+        except (EmulatorStopException, EmulatorRestartException) as exc:
+            system._interrupt = exc
+            raise
+        except Exception as exc:
+            return (False, str(exc))
+        if isinstance(result, tuple):
+            return (True, *result)
+        return (True, result)
+
+    return guard
+
+
+def _guard_table(rt: Any, table: Any, system: SystemStub, wrap: Any) -> None:
+    """Replace every Python callable in *table* (recursively) with its
+    guarded Lua function."""
+    for key, value in list(table.items()):
+        kind = lupa.lua_type(value)
+        if kind == "table":
+            _guard_table(rt, value, system, wrap)
+        elif kind is None and callable(value):
+            table[key] = wrap(_make_guard(value, system))
 
 
 def build_lua_runtime(
@@ -191,7 +267,10 @@ def build_lua_runtime(
     frame.display = disp_tbl
 
     # ---- final frame registration ----
+    _guard_table(rt, frame, system, rt.execute(_GUARD_LUA))
     g.frame = frame
+    # The firmware exposes the same table under both names
+    g.halo = frame
 
     # ---- require() override — load modules from sandbox_dir ----
     # As on firmware: load and run the file on every call, returning the
@@ -204,15 +283,16 @@ def build_lua_runtime(
     rt.execute(f"""
 local _sandbox_root = '{sandbox_path}'
 local _original_require = require
+local _io_open = io.open
 require = function(modname)
     -- Try path-separated form first: data.min -> data/min.lua
     local full_path = _sandbox_root .. '/' .. modname:gsub('%.', '/') .. '.lua'
-    local f = io.open(full_path, 'r')
+    local f = _io_open(full_path, 'r')
     if not f then
         -- Fall back to literal-dot form: data.min -> data.min.lua
         -- (used by upload_stdlua_libs and load_file which place files flat)
         full_path = _sandbox_root .. '/' .. modname .. '.lua'
-        f = io.open(full_path, 'r')
+        f = _io_open(full_path, 'r')
     end
     if f then
         local src = f:read('*all')
@@ -232,6 +312,12 @@ end
 -- The stdlib fallback above keeps working: standard require() reads its
 -- package table from an upvalue and the registry, not from this global.
 package = nil
+-- Nor does it open io or os, and lupa's `python` bridge has no counterpart:
+-- an app that calls os.time() or io.open() fails on the device, so it must
+-- fail here too. (require() above keeps its own reference to io.)
+io = nil
+os = nil
+python = nil
 """)
 
     return rt

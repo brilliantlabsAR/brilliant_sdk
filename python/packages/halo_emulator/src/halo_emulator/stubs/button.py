@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from typing import Callable
 
+from halo_emulator.stubs.system import call_protected
+
 
 class ButtonStub:
     def __init__(self) -> None:
@@ -21,16 +23,20 @@ class ButtonStub:
     def long(self, func: Callable | None) -> None:
         self._long_cb = func
 
+    def reset(self) -> None:
+        """VM start: the firmware drops every registered callback."""
+        self._single_cb = self._double_cb = self._long_cb = None
+
     # ---- called from event dispatch (Lua thread) ----
 
     def fire_single(self) -> None:
         if self._single_cb is not None:
-            self._single_cb()
+            call_protected("Button", self._single_cb)
 
     def fire_double(self) -> None:
         if self._double_cb is not None:
-            self._double_cb()
+            call_protected("Button", self._double_cb)
 
     def fire_long(self) -> None:
         if self._long_cb is not None:
-            self._long_cb()
+            call_protected("Button", self._long_cb)

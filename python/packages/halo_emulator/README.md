@@ -233,6 +233,25 @@ uv run python packages/brilliant_ble/tests/test_display.py
 
 ## Supported `frame.*` API
 
+The firmware exposes the same table as both `frame` and `halo`; so does the
+emulator. As on the device, the Lua standard libraries available are base,
+`coroutine`, `table`, `string`, `math`, `utf8` and `debug`: there is no `io`,
+`os` or `package` global, so use `frame.time` and `frame.file` instead.
+
+### Errors and callbacks
+An error raised by a `frame.*` function is a plain Lua string, as on the
+device, so `pcall` hands the app a message it can match or concatenate.
+Arguments beyond the ones a function takes are ignored.
+
+An error inside a button, tap or Bluetooth receive callback does not stop the
+script: it is logged (Python logger `halo_emulator`, level `ERROR`) and the
+script carries on, as the firmware runs callbacks under `pcall`. Every
+callback is dropped when the Lua VM restarts (`frame.light_sleep()` wake, or
+a new `start()`/`connect()`), so the script must register them again.
+
+`pcall` cannot swallow a shutdown or restart: after `pcall(frame.reboot)` or
+`pcall(frame.light_sleep, 5)` the next `frame.*` call unwinds the script.
+
 ### System
 `sleep`, `light_sleep`, `standby`, `yield`, `stay_awake`, `reboot`, `battery_level`, `battery_voltage`, `battery_charging`, `wakeup_source`, `get_eui`, `memory`
 

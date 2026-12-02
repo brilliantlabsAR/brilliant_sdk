@@ -1,6 +1,7 @@
 """frame.* system-level stubs (sleep, battery, wakeup, etc.)."""
 from __future__ import annotations
 
+import logging
 import time
 import threading
 from typing import Callable, Any
@@ -15,6 +16,21 @@ class EmulatorStopException(Exception):
 class EmulatorRestartException(Exception):
     """Raised by frame.light_sleep() on wake: the firmware restarts the Lua
     VM and runs main.lua from the top, so the emulator restarts the script."""
+
+
+_log = logging.getLogger("halo_emulator")
+
+
+def call_protected(what: str, callback: Callable, *args: Any) -> None:
+    """Run a Lua callback as the firmware does: under pcall. An error is
+    logged and the script keeps running. A stop or restart raised inside
+    the callback (frame.sleep(), frame.light_sleep(), ...) still unwinds."""
+    try:
+        callback(*args)
+    except (EmulatorStopException, EmulatorRestartException):
+        raise
+    except Exception as exc:
+        _log.error("%s callback error: %s", what, exc)
 
 
 # frame.memory() model. Region sizes are the Halo's two heaps; the baseline
@@ -64,6 +80,11 @@ class SystemStub:
         self._wakeup_src: str = "timeout"
         self._eui: str = "EMUEMU00EMUEMU00"
         self._stay_awake_flag: bool = True
+        # A stop or restart that Lua code caught with pcall: every later
+        # frame.* call raises it again, so the script still unwinds (the
+        # firmware re-raises on every VM instruction). Cleared by the
+        # emulator once the exception has reached it.
+        self._interrupt: BaseException | None = None
         self._runtime: Any = None  # lupa runtime, set by build_lua_runtime
         self._microphone: Any = None  # MicrophoneStub, set by build_lua_runtime
         self._gc_count: Callable[[], float] | None = None
