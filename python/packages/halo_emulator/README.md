@@ -117,6 +117,8 @@ These methods are thread-safe and can be called from any Python thread:
 ```python
 emu.inject_bluetooth_data(b'\x0a\x00\x05Hello')  # triggers frame.bluetooth.receive_callback
 emu.inject_button_single()                         # triggers frame.button.single callback
+emu.set_ancs_available(True)                       # an iPhone connects (frame.ancs)
+uid = emu.inject_ancs_notification('Mum', 'Call me')  # triggers the frame.ancs notification callback
 emu.inject_button_double()                         # triggers frame.button.double callback
 emu.inject_button_long()                           # triggers frame.button.long callback
 emu.inject_imu_tap('double')                       # frame.imu.tap_callback('double')
@@ -384,6 +386,36 @@ picture, and `power_save(true)` cancels a capture still in progress.
 `set_pipeline`, `get_stats`, and the `fmt`, `cid`, `kernel` and `op` tables)
 with its argument checks. The pipeline and controls are stored but do not
 change the picture, and `get_stats()` returns zeros.
+
+### ANCS — `frame.ancs.*` *(iOS notifications; the test plays the phone)*
+
+| Function | Description |
+|----------|-------------|
+| `availability_callback(func)` | Called with `true`/`false`: once after registering, then on each change |
+| `notification_callback(func)` | Subscribes; called with `{event, uid, category, category_id, category_count, silent, important, pre_existing, positive_action, negative_action, [dropped]}`. `nil` unsubscribes |
+| `get_notification_attributes(uid, [opts])` | Requests text for a notification; the result goes to `attributes_callback`. Default: `app_identifier`, `title` (64), `message` (256), `date` |
+| `attributes_callback(func)` | Called with `{uid, ...attributes}` or `{uid, error}` |
+| `get_app_attributes(app_identifier)` / `app_attributes_callback(func)` | App display name: `{app_identifier, display_name}` or `{app_identifier, error}` |
+| `perform_action(uid, "positive"\|"negative")` / `action_callback(func)` | Result: `{uid, action, [error]}` |
+| `is_available()` / `is_subscribed()` | Phone connected with ANCS / notification callback registered while available |
+
+There is no phone until a test provides one. `emu.set_ancs_available(True)`
+connects it, and `emu.inject_ancs_notification(title, message, ...)` posts
+(or, with `event="modified"`/`"removed"` and a `uid`, changes or clears) a
+notification and returns its uid. The phone keeps what it was given, so a
+script that subscribes later is sent it with `pre_existing=true`, and
+`get_notification_attributes()` returns its text (while subscribed:
+without a notification callback the two get requests end in `"timeout"`,
+as they would on a device, though at once rather than after 15 s).
+`emu.set_ancs_app_name(id, name)` supplies app display names,
+`emu.inject_ancs_error(request, error)` makes the next request fail, and
+`emu.get_ancs_actions()` lists the actions the script performed. Requests
+return `true`, or `false` and a reason: `"unavailable"` without a phone, or
+`"busy"` while an earlier request's result has not been delivered yet.
+Callbacks run when the script next yields in `frame.sleep()`, and at most
+16 notifications are queued (`dropped` reports older ones that were lost).
+A response over the firmware's 1024-byte buffer is `error="too_large"`.
+Not emulated: pairing.
 
 ### Sound — `frame.sound.*` *(no audio output)*
 `play(name, [opts])`, `play_async(name, [opts])`, `stop()`, `is_playing()` — the
