@@ -133,6 +133,8 @@ emu.set_battery_charging(True)                     # frame.battery_charging() �
 emu.set_imu_direction(pitch=15.0, roll=-5.0)       # frame.imu.direction() (heading is always 0.0)
 emu.set_imu_raw(compass=(10, 20, 30), accel=(0, 0, 1000))  # frame.imu.raw()
 emu.set_wakeup_source('button')                    # frame.wakeup_source() → 'button'
+emu.set_camera_image('scene.jpg')                  # picture frame.camera.capture() takes
+emu.inject_camera_capture_error('dequeue', -11)    # next capture fails in image_ready()
 ```
 
 ### Observation
@@ -265,9 +267,9 @@ the entry script from the top on wake (check `frame.wakeup_source()` there);
 `free`, `largest`, `peak` and `lua` in bytes, plus `regions.internal` and
 `regions.itcm` with the first four each. `lua` is the real size of the
 emulator's Lua VM (`collectgarbage("count") * 1024`); the rest models the
-Halo's two heaps around it (352,256 + 458,752 bytes), with idle and
-microphone-running figures measured on a Halo Dev Kit, so `free` and `largest`
-move as they would on the device when the app allocates. `peak` is the highest
+Halo's two heaps (352,256 + 458,752 bytes), with idle and microphone-running
+figures measured on a Halo Dev Kit: an idle emulator reports an idle device's
+free memory, and `free` and `largest` then move by what the app allocates. `peak` is the highest
 use seen by a `frame.memory()` call. The emulator does not enforce the limit:
 an allocation that would fail on the device with "not enough memory" succeeds
 here, so check `largest` rather than relying on an error.
@@ -334,6 +336,27 @@ never wraps: source index 0 is transparent, and offset indices past 15 are
 dropped, exactly as on the device.
 
 Palette color names: `VOID`, `WHITE`, `GREY`, `RED`, `PINK`, `DARKBROWN`, `BROWN`, `ORANGE`, `YELLOW`, `DARKGREEN`, `GREEN`, `LIGHTGREEN`, `NIGHTBLUE`, `SEABLUE`, `SKYBLUE`, `CLOUDBLUE` — defaults match the firmware's RGB palette.
+
+### Camera — `frame.camera.*` *(no sensor)*
+`capture`, `image_ready`, `read`, `read_raw`, `power_save`, `is_awake`, `mpix`
+
+Follows the firmware's state machine: the camera is asleep after every VM
+start, so call `frame.camera.power_save(false)` first; `capture{}` is
+asynchronous (`image_ready()` turns true about 50 ms later, set
+`emu._camera.capture_delay` to change it); `read(n)` serves the JPEG and
+`read_raw(n)` the 640x480 Bayer (BGGR) frame, each returning `nil` when
+exhausted. The picture is a built-in test card, or whatever
+`emu.set_camera_image()` was given (a PIL image, a path, or encoded image
+bytes, scaled to 640x480). `quality` chooses the JPEG compression; with the
+test card the sizes are close to a device's (about 85/47/26/17 KB).
+`emu.inject_camera_capture_error()` makes the next capture fail the way a
+device reports a frame that never arrived. Starting a new VM drops the
+picture, and `power_save(true)` cancels a capture still in progress.
+
+`frame.camera.mpix` has the firmware's libmpix surface (`set_ctrl`,
+`set_pipeline`, `get_stats`, and the `fmt`, `cid`, `kernel` and `op` tables)
+with its argument checks. The pipeline and controls are stored but do not
+change the picture, and `get_stats()` returns zeros.
 
 ### Sound — `frame.sound.*` *(no audio output)*
 `play(name, [opts])`, `play_async(name, [opts])`, `stop()`, `is_playing()` — the

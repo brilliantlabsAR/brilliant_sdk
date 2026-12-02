@@ -12,6 +12,7 @@ from halo_emulator.display import DisplayBuffer
 from halo_emulator.event_queue import EventQueue
 from halo_emulator.stubs.bluetooth import BluetoothStub
 from halo_emulator.stubs.button import ButtonStub
+from halo_emulator.stubs.camera import CameraStub
 from halo_emulator.stubs.compression import CompressionStub
 from halo_emulator.stubs.file_stubs import FileStub
 from halo_emulator.stubs.imu import ImuStub
@@ -109,6 +110,7 @@ def build_lua_runtime(
     speaker: SpeakerStub,
     microphone: MicrophoneStub,
     sound: SoundStub,
+    camera: CameraStub,
     sandbox_dir: Path,
 ) -> lupa.LuaRuntime:
     """
@@ -125,6 +127,7 @@ def build_lua_runtime(
     system._runtime = rt
     system._microphone = microphone
     speaker._runtime = rt
+    camera._runtime = rt
     bluetooth._runtime = rt
 
     g = rt.globals()
@@ -248,6 +251,17 @@ def build_lua_runtime(
     snd_tbl.is_playing = sound.is_playing
     frame.sound = snd_tbl
 
+    # ---- camera (test card or injected image; no sensor) ----
+    cam_tbl = rt.table()
+    cam_tbl.capture = camera.capture
+    cam_tbl.image_ready = camera.image_ready
+    cam_tbl.read = camera.read
+    cam_tbl.read_raw = camera.read_raw
+    cam_tbl.power_save = camera.power_save
+    cam_tbl.is_awake = camera.is_awake
+    cam_tbl.mpix = camera.mpix_table()
+    frame.camera = cam_tbl
+
     # ---- display ----
     disp_tbl = rt.table()
     disp_tbl.assign_color = display.assign_color
@@ -327,5 +341,10 @@ io = nil
 os = nil
 python = nil
 """)
+
+    # frame.memory() reports growth from here (twice: finalizers)
+    rt.execute("collectgarbage() collectgarbage()")
+    system._gc_count = None  # bound to the previous VM
+    system._lua_baseline = int(rt.eval("collectgarbage('count')") * 1024)
 
     return rt

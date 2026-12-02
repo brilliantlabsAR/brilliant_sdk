@@ -57,7 +57,7 @@ def test_memory_idle_matches_device(emulator):
     # Region sizes are the device's; idle free is close to a device's 764,800
     assert m["i_total"] == 352_256
     assert m["t_total"] == 458_752
-    assert abs(m["free"] - 764_800) < 16_384
+    assert abs(m["free"] - 764_800) < 4_096
     assert m["largest"] == 458_640
 
 
@@ -103,3 +103,13 @@ def test_memory_microphone_takes_memory(emulator):
     assert idle["free"] - running["free"] > 80_000
     emulator.execute_lua("frame.microphone.stop()")
     assert _mem(emulator)["largest"] == idle["largest"]
+
+
+def test_memory_follows_the_new_vm_after_a_restart(emulator):
+    emulator.connect()
+    emulator.execute_lua("KEEP = string.rep('x', 300000)")
+    emulator.connect()
+    emulator.execute_lua(_MEM)
+    m = _mem(emulator)
+    _check_invariants(m)
+    assert m["free"] > 750_000
