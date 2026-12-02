@@ -17,7 +17,12 @@ from typing import Any
 
 from PIL import Image, ImageDraw
 
-from halo_emulator.stubs._lua import is_table, lua_typename
+from halo_emulator.stubs._lua import (
+    check_integer,
+    is_number,
+    is_table,
+    lua_typename,
+)
 
 WIDTH, HEIGHT = 640, 480
 # Firmware's JPEG buffer; a picture never exceeds it
@@ -114,6 +119,21 @@ def _to_bayer(img: Image.Image) -> bytes:
     return bytes(out)
 
 
+# Operations in the pipeline firmware installs at boot
+_MPIX_DEFAULT_PIPELINE_LEN = 4
+
+
+def _check_int(value: Any, arg: int, func: str) -> int:
+    """luaL_checkinteger, including its conversion of numeric strings."""
+    if isinstance(value, (str, bytes)):
+        try:
+            text = value.decode("latin-1") if isinstance(value, bytes) else value
+            value = int(text, 0) if text.strip().lstrip("-").isdigit() else float(text)
+        except ValueError:
+            pass
+    return check_integer(value, arg, func)
+
+
 class CameraStub:
     def __init__(self) -> None:
         self._runtime: Any = None  # lupa runtime, set by build_lua_runtime
@@ -133,10 +153,17 @@ class CameraStub:
         self._next_capture_error: tuple[str, int] | None = None
         self._ctrls: list[int] = [0] * (len(_MPIX_CIDS) + 1)
         self._pipeline: list[int] = []
+        self._pipeline_len: int = _MPIX_DEFAULT_PIPELINE_LEN
 
     def reset(self) -> None:
-        """VM start: the camera is asleep again."""
+        """VM start: the camera is asleep again and the last picture is
+        gone (the quality setting is kept)."""
         self._active = False
+        self._ready_at = None
+        self._jpeg, self._jpeg_pos = b"", 0
+        self._raw, self._raw_pos = None, 0
+        self._capture_error = None
+        self._pipeline_len = _MPIX_DEFAULT_PIPELINE_LEN
 
     # ---- called from Python (test / host) ----
 
@@ -174,8 +201,10 @@ class CameraStub:
     def power_save(self, flag: Any = None) -> None:
         if not isinstance(flag, bool):
             raise ValueError("value must be true or false")
-        # Waking is instant here; power_save(true) keeps a finished picture
-        # readable, as on firmware
+        # Waking is instant here. power_save(true) keeps a finished picture
+        # readable but cancels a capture still in progress, as on firmware
+        if flag and not self._ready():
+            self._ready_at = None
         self._active = not flag
 
     def is_awake(self) -> bool:
@@ -188,18 +217,29 @@ class CameraStub:
             raise RuntimeError("camera is asleep")
         if self._wake_error:
             raise RuntimeError(f"camera failed to wake: {self._wake_error}")
-        if not is_table(cfg):
-            # firmware indexes the argument without checking it
+        # firmware indexes the argument without checking it: a string has
+        # no such fields (so the defaults apply), anything else is an error
+        if isinstance(cfg, (str, bytes)):
+            resolution = quality = None
+        elif not is_table(cfg):
             raise TypeError(
                 f"attempt to index a {lua_typename(cfg)} value"
             )
-        resolution = cfg["resolution"]
-        if resolution is not None and resolution != WIDTH:
-            raise ValueError("camera resolution not supported")
-        quality = cfg["quality"]
+        else:
+            resolution, quality = cfg["resolution"], cfg["quality"]
+        if resolution is not None:
+            if _check_int(resolution, -1, "capture") != WIDTH:
+                raise ValueError("camera resolution not supported")
         if quality is not None:
             if isinstance(quality, bytes):
                 quality = quality.decode("latin-1")
+            elif is_number(quality):
+                quality = str(quality)
+            elif not isinstance(quality, str):
+                raise TypeError(
+                    "bad argument #-1 to 'capture' (string expected, got "
+                    f"{lua_typename(quality)})"
+                )
             if quality not in _QUALITY:
                 raise ValueError(
                     "quality must be either VERY_HIGH, HIGH, MEDIUM, LOW "
@@ -231,22 +271,22 @@ class CameraStub:
         return self._ready()
 
     @staticmethod
-    def _count(byte_count: Any) -> int:
-        n = int(byte_count)
+    def _count(byte_count: Any, func: str) -> int:
+        n = _check_int(byte_count, 1, func)
         if n <= 0:
             raise ValueError("bytes must be greater than 0")
         return n
 
-    def read(self, byte_count: Any) -> str | None:
-        n = self._count(byte_count)
+    def read(self, byte_count: Any = None) -> str | None:
+        n = self._count(byte_count, "read")
         if not self._ready() or self._jpeg_pos >= len(self._jpeg):
             return None
         chunk = self._jpeg[self._jpeg_pos:self._jpeg_pos + n]
         self._jpeg_pos += len(chunk)
         return chunk.decode("latin-1")
 
-    def read_raw(self, byte_count: Any) -> str | None:
-        n = self._count(byte_count)
+    def read_raw(self, byte_count: Any = None) -> str | None:
+        n = self._count(byte_count, "read_raw")
         if self._raw is None:
             raise RuntimeError("raw buffer not set")
         if self._raw_pos >= len(self._raw):
@@ -257,28 +297,42 @@ class CameraStub:
 
     # ---- frame.camera.mpix ----
 
-    def mpix_set_ctrl(self, cid: Any, value: Any) -> None:
-        cid = int(cid)
+    def mpix_set_ctrl(self, cid: Any = None, value: Any = None) -> None:
+        cid = _check_int(cid, 1, "set_ctrl")
         # firmware's check lets one id past the end through
         if cid < 0 or cid > len(_MPIX_CIDS):
             raise ValueError(
                 f"CID value {cid} out of range [0, {len(_MPIX_CIDS) - 1}]"
             )
-        self._ctrls[cid] = int(value)
+        self._ctrls[cid] = _check_int(value, 2, "set_ctrl")
 
-    def mpix_set_pipeline(self, pipeline: Any) -> None:
-        values = [pipeline[i] for i in range(1, len(pipeline) + 1)]
-        if len(values) > _MPIX_PIPELINE_SIZE:
-            raise ValueError(
-                f"too many operations ({len(values)}), "
-                f"max is {_MPIX_PIPELINE_SIZE}"
+    def mpix_set_pipeline(self, pipeline: Any = None) -> None:
+        if isinstance(pipeline, (str, bytes)):
+            values: list[Any] = []  # #str is a number; its items are nil
+            count = len(pipeline)
+        elif not is_table(pipeline):
+            raise TypeError(
+                f"attempt to get length of a {lua_typename(pipeline)} value"
             )
-        for v in values:
-            if not _INT32_MIN <= int(v) <= _INT32_MAX:
+        else:
+            count = len(pipeline)
+            values = [pipeline[i] for i in range(1, min(count, 32) + 1)]
+        if count > _MPIX_PIPELINE_SIZE:
+            # (sic) firmware reports the current pipeline's length as the
+            # maximum, not the limit of 32
+            raise ValueError(
+                f"too many operations ({count}), max is {self._pipeline_len}"
+            )
+        ints = []
+        for v in values + [None] * (count - len(values)):
+            v = _check_int(v, -1, "set_pipeline")
+            if not _INT32_MIN <= v <= _INT32_MAX:
                 raise ValueError(
                     f"value {v} not in range [{_INT32_MIN}, {_INT32_MAX}]"
                 )
-        self._pipeline = [int(v) for v in values]
+            ints.append(v)
+        self._pipeline = ints
+        self._pipeline_len = len(ints)
 
     def mpix_get_stats(self) -> Any:
         """Statistics of the last frame; the emulator computes none."""
@@ -297,16 +351,23 @@ class CameraStub:
         return t
 
     def _mpix_op(self, op_id: int, name: str, nb: int) -> Any:
-        def op(pipeline: Any, *params: Any) -> None:
+        def op(pipeline: Any = None, *params: Any) -> None:
+            if not is_table(pipeline):
+                raise TypeError(
+                    f"attempt to get length of a {lua_typename(pipeline)} value"
+                )
             if len(params) != nb:
                 raise ValueError(
                     f"Expected {nb} parameters for operation {name.upper()}, "
                     f"got {len(params)}"
                 )
+            values = [
+                _check_int(p, i + 2, name) for i, p in enumerate(params)
+            ]
             n = len(pipeline)
             pipeline[n + 1] = op_id
-            for i, p in enumerate(params):
-                pipeline[n + 2 + i] = int(p)
+            for i, v in enumerate(values):
+                pipeline[n + 2 + i] = v
         return op
 
     def mpix_table(self) -> Any:

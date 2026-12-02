@@ -103,3 +103,13 @@ def test_memory_microphone_takes_memory(emulator):
     assert idle["free"] - running["free"] > 80_000
     emulator.execute_lua("frame.microphone.stop()")
     assert _mem(emulator)["largest"] == idle["largest"]
+
+
+def test_memory_follows_the_new_vm_after_a_restart(emulator):
+    emulator.connect()
+    emulator.execute_lua("KEEP = string.rep('x', 300000)")
+    emulator.connect()
+    emulator.execute_lua(_MEM)
+    m = _mem(emulator)
+    _check_invariants(m)
+    assert m["free"] > 750_000

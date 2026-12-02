@@ -344,6 +344,7 @@ python = nil
 
     # frame.memory() reports growth from here (twice: finalizers)
     rt.execute("collectgarbage() collectgarbage()")
+    system._gc_count = None  # bound to the previous VM
     system._lua_baseline = int(rt.eval("collectgarbage('count')") * 1024)
 
     return rt

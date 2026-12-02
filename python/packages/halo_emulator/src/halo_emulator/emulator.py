@@ -281,10 +281,13 @@ class HaloEmulator:
         self._camera.set_image(image)
 
     def inject_camera_capture_error(
-        self, stage: str = "process", err: int = -5
+        self, stage: str = "dequeue", err: int = -11
     ) -> None:
         """Make the next frame.camera.capture() fail: image_ready() then
-        raises ``Capture error occurred (<stage>, err <err>)`` once."""
+        raises ``Capture error occurred (<stage>, err <err>)`` once.
+
+        The default is a frame that never arrived. Firmware reports the
+        stages ``"stream-start"`` and ``"dequeue"`` this way."""
         self._camera.fail_next_capture(stage, err)
 
     def set_battery_level(self, level: int) -> None:

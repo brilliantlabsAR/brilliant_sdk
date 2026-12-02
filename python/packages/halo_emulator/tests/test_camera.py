@@ -66,13 +66,63 @@ def test_capture_validation(lua):
 
 def test_capture_is_asynchronous(emulator):
     emulator.connect()
-    emulator._camera.capture_delay = 0.2
+    emulator._camera.capture_delay = 60  # no race with a slow runner
     lua = emulator.execute_lua
     lua("frame.camera.power_save(false) frame.camera.capture{}")
     assert lua("return frame.camera.image_ready()") is False
     assert lua("return frame.camera.read(16)") is None
-    time.sleep(0.25)
+    emulator._camera.capture_delay = 0.05
+    lua("frame.camera.capture{}")
+    time.sleep(0.1)
     assert lua("return frame.camera.image_ready()") is True
+
+
+def test_sleeping_the_camera_cancels_a_capture_in_progress(emulator):
+    emulator.connect()
+    emulator._camera.capture_delay = 60
+    lua = emulator.execute_lua
+    lua("frame.camera.power_save(false) frame.camera.capture{}")
+    lua("frame.camera.power_save(true)")
+    emulator._camera.capture_delay = 0
+    assert lua("return frame.camera.read(16)") is None
+    lua("frame.camera.power_save(false)")
+    assert lua("return frame.camera.image_ready()") is False
+
+
+def test_vm_restart_drops_the_picture(emulator):
+    emulator.connect()
+    emulator._camera.capture_delay = 0
+    lua = emulator.execute_lua
+    lua("frame.camera.power_save(false) frame.camera.capture{quality='LOW'}")
+    assert lua("return frame.camera.image_ready()") is True
+    emulator.connect()
+    assert lua("return frame.camera.read(16)") is None
+    assert err(lua, "frame.camera.read_raw(16)") == "raw buffer not set"
+    lua("frame.camera.power_save(false)")
+    assert lua("return frame.camera.image_ready()") is False
+
+
+def test_argument_types(lua):
+    assert err(lua, "frame.camera.read()") == (
+        "bad argument #1 to 'read' (number expected, got no value)"
+    )
+    assert err(lua, "frame.camera.read(1.5)") == (
+        "bad argument #1 to 'read' (number has no integer representation)"
+    )
+    m = "frame.camera.mpix"
+    assert "number expected, got no value" in err(lua, f"{m}.set_ctrl(0)")
+    assert "no integer representation" in err(lua, f"{m}.set_pipeline({{1.5}})")
+    assert "no integer representation" in err(lua, f"{m}.op.convert({{}}, 1.5)")
+    assert err(lua, f"{m}.set_pipeline(5)") == "attempt to get length of a number value"
+    lua(f"{m}.set_ctrl(14, 0)")  # firmware's check lets one id past the end through
+    # (sic) the "max" firmware prints is the current pipeline's length
+    big = "local p = {} for i = 1, 33 do p[i] = 0 end "
+    assert err(lua, big + f"{m}.set_pipeline(p)") == "too many operations (33), max is 4"
+    # capture: a string has no fields, so the defaults apply
+    lua("frame.camera.power_save(false) frame.camera.capture('x')")
+    lua("frame.camera.capture{resolution='640'}")
+    assert "number expected, got boolean" in err(lua, "frame.camera.capture{resolution=true}")
+    assert "string expected, got table" in err(lua, "frame.camera.capture{quality={}}")
 
 
 def test_read_serves_a_jpeg_and_read_raw_a_bayer_frame(lua):
@@ -85,7 +135,9 @@ def test_read_serves_a_jpeg_and_read_raw_a_bayer_frame(lua):
     assert lua("return frame.camera.read(16)") is None  # exhausted
     assert len(read_all(lua, "read_raw")) == 640 * 480
     # A finished picture stays readable after the camera goes to sleep
-    lua("frame.camera.capture{} frame.camera.power_save(true)")
+    lua("frame.camera.capture{}")
+    assert lua("return frame.camera.image_ready()") is True
+    lua("frame.camera.power_save(true)")
     assert len(read_all(lua)) > 0
 
 

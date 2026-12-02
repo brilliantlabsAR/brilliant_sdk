@@ -134,7 +134,7 @@ emu.set_imu_direction(pitch=15.0, roll=-5.0)       # frame.imu.direction() (head
 emu.set_imu_raw(compass=(10, 20, 30), accel=(0, 0, 1000))  # frame.imu.raw()
 emu.set_wakeup_source('button')                    # frame.wakeup_source() → 'button'
 emu.set_camera_image('scene.jpg')                  # picture frame.camera.capture() takes
-emu.inject_camera_capture_error('process', -5)     # next capture fails in image_ready()
+emu.inject_camera_capture_error('dequeue', -11)    # next capture fails in image_ready()
 ```
 
 ### Observation
@@ -350,7 +350,8 @@ exhausted. The picture is a built-in test card, or whatever
 bytes, scaled to 640x480). `quality` chooses the JPEG compression; with the
 test card the sizes are close to a device's (about 85/47/26/17 KB).
 `emu.inject_camera_capture_error()` makes the next capture fail the way a
-device reports it.
+device reports a frame that never arrived. Starting a new VM drops the
+picture, and `power_save(true)` cancels a capture still in progress.
 
 `frame.camera.mpix` has the firmware's libmpix surface (`set_ctrl`,
 `set_pipeline`, `get_stats`, and the `fmt`, `cid`, `kernel` and `op` tables)
