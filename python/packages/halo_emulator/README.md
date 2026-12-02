@@ -342,18 +342,23 @@ firmware's host-side-compass stub.
 | `line(x0, y0, x1, y1, color)` | Draw a line |
 | `rect(x, y, w, h, color, filled)` | Draw a rectangle |
 | `circle(cx, cy, r, color, filled)` | Draw a circle |
-| `polygon(points, color)` | Draw a polygon (max 64 coordinates) |
-| `bitmap(x, y, width, format, offset, data, [opts])` | format 0 (RGB888), 2, 4 or 16 colors |
+| `polygon(points, color)` | 3 points: filled triangle; 2: a segment; 4 or more: outline only (max 64 coordinates) |
+| `bitmap(x, y, width, format, offset, data, [opts])` | format 0 (RGB888, drawn 1:1: scale options are ignored), 2, 4 or 16 colors |
 | `clear(color)` | Fill display with color |
 | `show([enable])` | No-op — Halo draws directly to display memory (no buffer flip) |
 | `width()` / `height()` | Returns 256 |
 | `brightness([value])` | Get/set brightness percent (0-100) |
 | `set_brightness(v)` / `get_brightness()` | Level -2..2 ↔ 10/25/50/75/100 % |
-| `set_pan(x, y)` / `get_pan()` | Pan offset (-50..50) |
-| `power_save([enable])` | Tracks state (getter returns it); rendering not gated |
+| `set_pan(x, y)` / `get_pan()` | Pan offset; stored and read back as given (the panel limits the shift to ±50) |
+| `power_save([enable])` | Tracks state (getter returns it; `true` after boot, as on the device); rendering not gated |
 
-Text renders with the firmware's Dogica 8 px pixel fonts (converted from the
-firmware sources), so emulator output is pixel-accurate. Bitmap `palette_offset`
+Lines, rectangles, circles and polygons are ports of the firmware's drawing
+routines, and text renders with the firmware's Dogica 8 px pixel fonts
+(converted from the firmware sources), so emulator output is pixel-accurate.
+Coordinates, sizes and colours must be integers, as on the device: `w / 2`
+is a float in Lua and raises "number has no integer representation" unless
+it is integral; use `w // 2`. A real device shows nothing until
+`frame.display.power_save(false)`; the emulator draws regardless. Bitmap `palette_offset`
 never wraps: source index 0 is transparent, and offset indices past 15 are
 dropped, exactly as on the device.
 

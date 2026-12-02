@@ -40,7 +40,9 @@ def to_integer(value: Any) -> int:
     """lua_tointeger: a float with a fractional part converts to 0."""
     if isinstance(value, float):
         # also covers NaN and infinity
-        return int(value) if value.is_integer() else 0
+        if not value.is_integer() or not -(2.0 ** 63) <= value < 2.0 ** 63:
+            return 0
+        return int(value)
     return int(value)
 
 
@@ -49,21 +51,40 @@ def truthy(value: Any) -> bool:
     return value is not None and value is not False
 
 
+def _str_to_number(value: Any) -> Any:
+    """A string that reads as a number, as lua_isnumber accepts it."""
+    if isinstance(value, bytes):
+        value = value.decode("latin-1")
+    if isinstance(value, str):
+        text = value.strip()
+        try:
+            return int(text, 0)
+        except ValueError:
+            pass
+        try:
+            return float(text)
+        except ValueError:
+            pass
+    return value
+
+
 def check_integer(value: Any, arg: int, func: str) -> int:
-    """luaL_checkinteger: a float is accepted only if it is integral."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    """luaL_checkinteger: a number, or a string that reads as one; a float
+    must be integral and fit 64 bits."""
+    number = _str_to_number(value)
+    if isinstance(number, bool) or not isinstance(number, (int, float)):
         got = "no value" if value is None else lua_typename(value)
         raise TypeError(
             f"bad argument #{arg} to '{func}' (number expected, got {got})"
         )
-    if isinstance(value, float):
-        if not value.is_integer():
+    if isinstance(number, float):
+        if not number.is_integer() or not -(2.0 ** 63) <= number < 2.0 ** 63:
             raise TypeError(
                 f"bad argument #{arg} to '{func}' "
                 "(number has no integer representation)"
             )
-        return int(value)
-    return value
+        return int(number)
+    return number
 
 
 def opt_integer(value: Any, default: int) -> int:
