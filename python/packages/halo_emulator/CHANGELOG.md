@@ -10,6 +10,19 @@
   does not enforce the limit
 
 * `halo` global, the same table as `frame`, as on firmware
+* Functions added to Halo firmware since 0.8.12. Each validates its arguments
+  as firmware does, stores the setting and returns the firmware's table; none
+  produces audio:
+  * `frame.bluetooth.le_audio([on | {speaker=, mic=}])` (firmware 0.8.28)
+  * `frame.speaker.stats([reset])` (0.8.17): `starts`, `restarts`, `updates`,
+    `pcm_bytes` and `frames_decoded` count; the other counters stay 0
+  * `frame.speaker.invert([cfg])` (0.8.26) and `frame.speaker.le_audio([cfg])`
+    (0.8.20)
+  * `frame.microphone.le_audio([cfg])` (0.8.33)
+  * `frame.microphone.aec_tune([cfg])` (0.8.18), with all 32 tuning
+    parameters
+* `frame.sound.play()` / `play_async()` validate the `budget` and `gain`
+  options added in firmware 0.8.28
 
 ### Changed
 
@@ -26,6 +39,21 @@
 
 ### Fixed
 
+* `frame.microphone` gain follows firmware: the default is 1 (was 0),
+  `start{}` without `gain` uses the gain saved by `gain(n)` (it reset to 0),
+  and `gain(n)` raises "Microphone not initialized" when stopped and
+  "Gain must be -10 to 10" out of range (it clamped silently)
+* `frame.microphone.start()` requires a table ("Expected a configuration
+  table"), rejects `bit_depth=8` with the LC3 encoder, resets `aec` and
+  `voice` to false when the field is left out, and uses the firmware's error
+  text for gain and bitrate. Like firmware it stops a running stream before
+  reading the new config (a failed `start{}` leaves the microphone stopped),
+  treats any encoder other than `"lc3"` as PCM, and does not check
+  `channels`
+* `frame.speaker.start()` rejects any non-table argument (it only rejected
+  `nil`)
+* `frame.speaker.play()` in LC3 mode raises "Invalid LC3 data size" unless the
+  payload is a whole number of frames
 * An error inside a button, tap or Bluetooth receive callback no longer stops
   the script: it is logged to the `halo_emulator` logger and the script
   carries on, as firmware runs callbacks under `pcall`

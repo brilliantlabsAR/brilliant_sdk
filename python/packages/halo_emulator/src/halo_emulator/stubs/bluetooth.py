@@ -1,8 +1,9 @@
 """frame.bluetooth.* stubs — captures sends, dispatches injected data."""
 from __future__ import annotations
 
-from typing import Callable
+from typing import Any, Callable
 
+from halo_emulator.stubs._lua import is_table
 
 from halo_emulator.stubs.system import call_protected
 
@@ -16,6 +17,10 @@ class BluetoothStub:
         self._interval_ms: float = 30.0
         self._sent: list[bytes] = []
         self._send_listeners: list[Callable[[bytes], None]] = []
+        self._runtime: Any = None  # lupa runtime, set by build_lua_runtime
+        # LE Audio: whether a phone may open each direction (until reboot)
+        self._le_audio_speaker: bool = True
+        self._le_audio_mic: bool = True
 
     # ---- called from Lua ----
 
@@ -68,6 +73,34 @@ class BluetoothStub:
             raise RuntimeError("not connected")
         self._interval_ms = ms
         return None
+
+    def le_audio(self, arg: Any = None) -> Any:
+        """frame.bluetooth.le_audio([on | {speaker=, mic=}]) — firmware
+        0.8.28. No phone ever streams to the emulator, so the two `_active`
+        flags are always false."""
+        if isinstance(arg, bool):
+            self._le_audio_speaker = self._le_audio_mic = arg
+        elif is_table(arg):
+            speaker, mic = arg["speaker"], arg["mic"]
+            if speaker is not None and not isinstance(speaker, bool):
+                raise ValueError("speaker must be a boolean")
+            if mic is not None and not isinstance(mic, bool):
+                raise ValueError("mic must be a boolean")
+            if speaker is not None:
+                self._le_audio_speaker = speaker
+            if mic is not None:
+                self._le_audio_mic = mic
+        elif arg is not None:
+            raise TypeError(
+                "bad argument #1 to 'le_audio' "
+                "(expected a boolean or {speaker=, mic=})"
+            )
+        t = self._runtime.table()
+        t["speaker"] = self._le_audio_speaker
+        t["mic"] = self._le_audio_mic
+        t["speaker_active"] = False
+        t["mic_active"] = False
+        return t
 
     # ---- called from Python (event dispatch) ----
 

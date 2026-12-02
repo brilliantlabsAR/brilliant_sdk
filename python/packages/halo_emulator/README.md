@@ -286,7 +286,11 @@ File operations are sandboxed to the `sandbox_dir`. `require()` is overridden to
 `single(func)`, `double(func)`, `long(func)` — register/clear callbacks
 
 ### Bluetooth — `frame.bluetooth.*`
-`is_connected`, `address`, `max_length`, `send`, `receive_callback`, `receive_buffer_size`, `connection_interval`
+`is_connected`, `address`, `max_length`, `send`, `receive_callback`, `receive_buffer_size`, `connection_interval`, `le_audio`
+
+`le_audio([on | {speaker=, mic=}])` stores which LE Audio directions a phone
+may open and returns `{speaker, mic, speaker_active, mic_active}`. No phone
+streams to the emulator, so the two `_active` flags are always `false`.
 
 ### IMU — `frame.imu.*`
 `tap_callback(func)`, `tap_config([options])`, `direction()`, `raw()`, `config(options)`
@@ -334,18 +338,32 @@ Palette color names: `VOID`, `WHITE`, `GREY`, `RED`, `PINK`, `DARKBROWN`, `BROWN
 ### Sound — `frame.sound.*` *(no audio output)*
 `play(name, [opts])`, `play_async(name, [opts])`, `stop()`, `is_playing()` — the
 sfxr presets (`pickup`, `laser`, `explosion`, `powerup`, `hit`, `jump`, `blip`)
-and options (`sample_rate`, `duration_ms`, `volume`, `seed`) are validated and
-timed exactly as on firmware, but no audio is synthesized.
+and options (`sample_rate`, `duration_ms`, `volume`, `budget`, `gain`, `seed`)
+are validated and timed as on firmware, but no audio is synthesized.
 
 ### Speaker — `frame.speaker.*` *(no-op)*
-`start`, `play`, `volume`, `stop` — accepted but produce no audio output.
+`start`, `play`, `volume`, `stop`, `stats`, `invert`, `le_audio` — accepted but
+produce no audio output. `play()` checks an LC3 payload is a whole number of
+frames, as firmware does. `stats([reset])` returns the firmware's counter
+table; only the counters a script drives directly move (`starts`, `restarts`,
+`updates`, `pcm_bytes`, `frames_decoded`), the rest stay 0. `invert()` and
+`le_audio()` validate, store and return their settings.
 
 ### Microphone — `frame.microphone.*` *(no audio capture)*
-`start`, `read`, `gain`, `stop`, `status`, `aec`, `voice`, `diag`, `aad_callback` —
+`start`, `read`, `gain`, `le_audio`, `stop`, `status`, `aec`, `aec_tune`, `voice`, `diag`,
+`aad_callback` —
 `start()` validates its config as the firmware does; `read()` follows the
 firmware's non-blocking semantics (`nil` when stopped, `""` when streaming with
 no data, partial even-sized reads, 4096-byte cap). Feed capture bytes in with
 `emulator.inject_microphone_data()`.
+
+Gain follows the firmware: `start{}` without `gain` uses the gain last set
+with `gain(n)` (1 if never set), `start{gain=n}` applies to that stream only,
+and `gain(n)` needs a running stream and raises on a value outside -10..10.
+`le_audio()` (call microphone gain and echo cancellation) and `aec_tune()`
+(the 32 echo-canceller parameters, with the firmware's ranges, defaults and
+cross-checks) validate, store and return their settings; they change nothing
+else in the emulator.
 
 ## Architecture Notes
 
