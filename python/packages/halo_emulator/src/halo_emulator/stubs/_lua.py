@@ -39,6 +39,7 @@ def check_table(value: Any, arg: int, func: str) -> None:
 def to_integer(value: Any) -> int:
     """lua_tointeger: a float with a fractional part converts to 0."""
     if isinstance(value, float):
+        # also covers NaN and infinity
         return int(value) if value.is_integer() else 0
     return int(value)
 
@@ -46,3 +47,33 @@ def to_integer(value: Any) -> int:
 def truthy(value: Any) -> bool:
     """lua_toboolean: only nil and false are false."""
     return value is not None and value is not False
+
+
+def check_integer(value: Any, arg: int, func: str) -> int:
+    """luaL_checkinteger: a float is accepted only if it is integral."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        got = "no value" if value is None else lua_typename(value)
+        raise TypeError(
+            f"bad argument #{arg} to '{func}' (number expected, got {got})"
+        )
+    if isinstance(value, float):
+        if not value.is_integer():
+            raise TypeError(
+                f"bad argument #{arg} to '{func}' "
+                "(number has no integer representation)"
+            )
+        return int(value)
+    return value
+
+
+def opt_integer(value: Any, default: int) -> int:
+    """`lua_isnumber(v) ? lua_tointeger(v) : default`: a number, or a string
+    that reads as one, is converted; anything else is ignored."""
+    if isinstance(value, (str, bytes)):
+        try:
+            value = float(value)
+        except ValueError:
+            return default
+    if not is_number(value):
+        return default
+    return to_integer(value)

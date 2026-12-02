@@ -336,8 +336,8 @@ def test_microphone_validation(emulator):
         emulator.execute_lua(
             "frame.microphone.start{encoder='lc3', duration=500}"
         )
-    with pytest.raises(Exception):
-        emulator.execute_lua("frame.microphone.start(); frame.microphone.read(3)")
+    with pytest.raises(Exception, match="Bytes must be positive and even"):
+        emulator.execute_lua("frame.microphone.start{}; frame.microphone.read(3)")
     with pytest.raises(Exception):
         emulator.execute_lua("frame.microphone.read(4098)")
 

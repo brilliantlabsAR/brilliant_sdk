@@ -18,8 +18,9 @@
     `pcm_bytes` and `frames_decoded` count; the other counters stay 0
   * `frame.speaker.invert([cfg])` (0.8.26) and `frame.speaker.le_audio([cfg])`
     (0.8.20)
-  * `frame.microphone.le_audio([cfg])` and `frame.microphone.aec_tune([cfg])`
-    (0.8.18), with all 32 tuning parameters
+  * `frame.microphone.le_audio([cfg])` (0.8.33)
+  * `frame.microphone.aec_tune([cfg])` (0.8.18), with all 32 tuning
+    parameters
 * `frame.sound.play()` / `play_async()` validate the `budget` and `gain`
   options added in firmware 0.8.28
 
@@ -45,7 +46,12 @@
 * `frame.microphone.start()` requires a table ("Expected a configuration
   table"), rejects `bit_depth=8` with the LC3 encoder, resets `aec` and
   `voice` to false when the field is left out, and uses the firmware's error
-  text for gain and bitrate
+  text for gain and bitrate. Like firmware it stops a running stream before
+  reading the new config (a failed `start{}` leaves the microphone stopped),
+  treats any encoder other than `"lc3"` as PCM, and does not check
+  `channels`
+* `frame.speaker.start()` rejects any non-table argument (it only rejected
+  `nil`)
 * `frame.speaker.play()` in LC3 mode raises "Invalid LC3 data size" unless the
   payload is a whole number of frames
 * An error inside a button, tap or Bluetooth receive callback no longer stops

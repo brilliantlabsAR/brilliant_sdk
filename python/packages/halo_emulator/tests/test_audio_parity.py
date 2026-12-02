@@ -174,3 +174,83 @@ def test_microphone_aec_tune(lua):
     assert lua(
         "local t = frame.microphone.aec_tune('defaults') return t.sup_beta, t.onset_ms"
     ) == (1.0, 900)
+
+
+# ------------------------------------------------------------ edge cases
+
+def test_failed_microphone_start_stops_the_running_stream(lua):
+    lua("frame.microphone.start{}")
+    assert err(lua, "frame.microphone.start{sample_rate=1}") == (
+        "Sample rate must be 8000 or 16000"
+    )
+    assert lua("return frame.microphone.status()") == "stopped"
+    # aec/voice are applied before the LC3 checks
+    lua("frame.microphone.start{}")
+    err(lua, "frame.microphone.start{encoder='lc3', aec=true, duration=5}")
+    assert lua("return frame.microphone.aec()") is True
+
+
+def test_microphone_start_field_handling(lua):
+    lua("frame.microphone.start{encoder='opus', channels=7}")  # PCM, unchecked
+    assert lua("return frame.microphone.status()") == "streaming"
+    lua("frame.microphone.start{gain='abc'}")  # not a number: ignored
+    assert lua("return frame.microphone.gain()") == 1
+    lua("frame.microphone.start{gain=2.5}")  # lua_tointeger gives 0
+    assert lua("return frame.microphone.gain()") == 0
+    assert err(lua, "frame.microphone.gain(2.5)") == (
+        "bad argument #1 to 'gain' (number has no integer representation)"
+    )
+
+
+def test_microphone_gain_getter_follows_the_stream(lua):
+    lua("frame.microphone.start{} frame.microphone.gain(-4)")
+    lua("frame.microphone.start{gain=7}")
+    assert lua("return frame.microphone.gain()") == 7  # this stream
+    lua("frame.microphone.stop()")
+    assert lua("return frame.microphone.gain()") == -4  # the saved one
+
+
+def test_le_audio_minus_one_restores_the_default(lua):
+    lua("frame.speaker.le_audio{budget=50, gain=3}")
+    assert lua(
+        "local t = frame.speaker.le_audio{budget=-1, gain=-1} return t.budget, t.gain"
+    ) == (0, 6)
+    lua("frame.microphone.le_audio{gain=5}")
+    assert lua("return frame.microphone.le_audio{gain=-1}.gain") == 18
+    assert err(lua, "frame.microphone.le_audio{gain=-2}") == "gain must be 0-30 dB"
+    # A numeric string counts as a number
+    assert lua("return frame.microphone.le_audio{gain='5'}.gain") == 5
+
+
+def test_aec_tune_number_edge_cases(lua):
+    assert err(lua, "frame.microphone.aec_tune{onset_ms=0/0}") == (
+        "aec_tune: onset_ms must be an integer in [0, 10000]"
+    )
+    assert err(lua, "frame.microphone.aec_tune{onset_ms=1/0}") == (
+        "aec_tune: onset_ms must be an integer in [0, 10000]"
+    )
+    # Compared as a 32-bit float: this rounds to 0.05 and is accepted
+    assert lua(
+        "return frame.microphone.aec_tune{dtd_init=0.04999999999}.dtd_init"
+    ) == 0.05
+
+
+def test_speaker_start_and_lc3_edge_cases(lua):
+    assert err(lua, "frame.speaker.start(5)") == "Expected a configuration table"
+    # A frame size of zero is an LC3 error, not PCM
+    lua("frame.speaker.start{encoder='lc3', bitrate=0}")
+    assert err(lua, "frame.speaker.play('abc')") == (
+        "Invalid LC3 data size: 3 (expected multiple of 0)"
+    )
+    # PCM to LC3 on a running stream is a restart
+    lua("frame.speaker.stop() frame.speaker.stats(true)")
+    lua("frame.speaker.start{} frame.speaker.start{encoder='lc3'}")
+    assert lua("local s = frame.speaker.stats() return s.starts, s.restarts") == (2, 1)
+
+
+def test_sound_options_must_be_integers(lua):
+    assert "number expected, got string" in err(lua, "frame.sound.play('blip', {gain='x'})")
+    assert "number has no integer representation" in err(
+        lua, "frame.sound.play('blip', {budget=2.5})"
+    )
+    assert "number expected, got string" in err(lua, "frame.sound.play('blip', {seed='x'})")

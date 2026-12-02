@@ -7,14 +7,17 @@ Feed test audio in with HaloEmulator.inject_microphone_data().
 """
 from __future__ import annotations
 
+import math
+import struct
 import threading
 from typing import Any, Callable
 
 from halo_emulator.stubs._lua import (
+    check_integer,
     check_table,
     is_number,
     is_table,
-    to_integer,
+    opt_integer,
     truthy,
 )
 
@@ -87,50 +90,56 @@ class MicrophoneStub:
         self._aad_cb = None
 
     def start(self, cfg: Any = None) -> None:
+        """Follows lua_microphone.c step by step: the order decides what a
+        failed call leaves behind."""
         if not is_table(cfg):
             raise ValueError("Expected a configuration table")
 
-        def opt(name: str, default: Any) -> Any:
-            try:
-                val = getattr(cfg, name)
-            except AttributeError:
-                return default
-            return default if val is None else val
+        # Reconfiguration: a running stream is torn down before the new
+        # config is read, so a start{} that fails leaves the mic stopped
+        if self._streaming:
+            self._streaming = False
+            with self._buffer_lock:
+                self._buffer.clear()
 
-        sample_rate = int(opt("sample_rate", 8000))
-        bit_depth = int(opt("bit_depth", 16))
-        channels = int(opt("channels", 1))
-        encoder = str(opt("encoder", "pcm"))
-        duration = int(opt("duration", 1000))
-        bitrate = int(opt("bitrate", 16000))
-        # Without a gain field the stream uses the gain saved by gain(n)
-        saved = _DEFAULT_GAIN if self._saved_gain is None else self._saved_gain
-        gain = int(opt("gain", saved))
+        # Any encoder other than "lc3" is PCM
+        use_lc3 = cfg["encoder"] in ("lc3", b"lc3")
 
+        sample_rate = opt_integer(cfg["sample_rate"], 8000)
         if sample_rate not in (8000, 16000):
             raise ValueError("Sample rate must be 8000 or 16000")
+
+        bit_depth = opt_integer(cfg["bit_depth"], 16)
         if bit_depth not in (8, 16):
             raise ValueError("Bit depth must be 8 or 16")
-        if channels not in (1, 2):
-            raise ValueError("Channels must be 1 or 2")
-        if encoder not in ("pcm", "lc3"):
-            raise ValueError("Encoder must be 'pcm' or 'lc3'")
-        if encoder == "lc3" and bit_depth != 16:
+        if use_lc3 and bit_depth != 16:
             raise ValueError(
                 "Bit depth applies to PCM only (LC3 encodes 16-bit input)"
             )
+
+        # (channels is read but not checked here: a count the driver
+        # rejects fails later, which the emulator does not model)
+
+        # Without a gain field the stream uses the gain saved by gain(n)
+        saved = _DEFAULT_GAIN if self._saved_gain is None else self._saved_gain
+        gain = opt_integer(cfg["gain"], saved)
         if not -10 <= gain <= 10:
             raise ValueError("Gain must be -10 to 10")
-        if encoder == "lc3":
+
+        # Applied before the LC3 checks. A field left out means false:
+        # start{} does not keep the last value
+        self._voice = truthy(cfg["voice"])
+        self._aec = truthy(cfg["aec"])
+
+        if use_lc3:
+            duration = opt_integer(cfg["duration"], 1000)
             if duration not in (750, 1000):
                 raise ValueError("LC3 duration must be 750 or 1000")
+            bitrate = opt_integer(cfg["bitrate"], 16000)
             if bitrate % 8000 != 0 or bitrate > 96000:
                 raise ValueError("Bitrate must be multiple of 8000 and <= 96000")
 
         self._gain = gain
-        # A field left out means false: start{} does not keep the last value
-        self._aec = truthy(cfg["aec"])
-        self._voice = truthy(cfg["voice"])
         self._streaming = True
 
     def read(self, byte_count: int) -> str | None:
@@ -160,7 +169,7 @@ class MicrophoneStub:
             return _DEFAULT_GAIN if self._saved_gain is None else self._saved_gain
         if not self._streaming:
             raise ValueError("Microphone not initialized")
-        val = int(val)
+        val = check_integer(val, 1, "gain")
         if not -10 <= val <= 10:
             raise ValueError("Gain must be -10 to 10")
         self._gain = self._saved_gain = val
@@ -171,11 +180,11 @@ class MicrophoneStub:
         hears during a call. A field left out goes back to its default."""
         if cfg is not None:
             check_table(cfg, 1, "le_audio")
-            gain, aec = cfg["gain"], cfg["aec"]
-            gain = to_integer(gain) if is_number(gain) else _LE_AUDIO_GAIN
-            if not 0 <= gain <= 30:
+            # -1 (and a field left out) means "the build default"
+            gain, aec = opt_integer(cfg["gain"], -1), cfg["aec"]
+            if not -1 <= gain <= 30:
                 raise ValueError("gain must be 0-30 dB")
-            self._le_gain = gain
+            self._le_gain = _LE_AUDIO_GAIN if gain < 0 else gain
             self._le_aec = _LE_AUDIO_AEC if aec is None else truthy(aec)
         t = self._runtime.table()
         t["gain"] = self._le_gain
@@ -202,13 +211,19 @@ class MicrophoneStub:
                 if not is_number(value):
                     raise ValueError(f"aec_tune: {name} must be a number")
                 if is_float:
-                    if not lo <= value <= hi:
+                    # firmware compares and stores a 32-bit float
+                    try:
+                        value = struct.unpack("f", struct.pack("f", value))[0]
+                    except OverflowError:
+                        value = math.inf
+                    if not lo <= value <= hi:  # NaN fails too
                         raise ValueError(
                             f"aec_tune: {name} must be in [{lo:g}, {hi:g}]"
                         )
-                    new[name] = float(f"{float(value):.7g}")
+                    new[name] = float(f"{value:.7g}")
                 else:
-                    if float(value) != int(value) or not lo <= value <= hi:
+                    if (not math.isfinite(value) or value != int(value)
+                            or not lo <= value <= hi):
                         raise ValueError(
                             f"aec_tune: {name} must be an integer in "
                             f"[{int(lo)}, {int(hi)}]"

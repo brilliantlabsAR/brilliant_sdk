@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from halo_emulator.stubs._lua import check_table, is_number, to_integer
+from halo_emulator.stubs._lua import check_table, is_table, opt_integer
 
 # frame.speaker.stats() counters, in firmware order. The emulator plays no
 # audio, so only the ones a script drives directly ever move: starts,
@@ -37,6 +37,7 @@ class SpeakerStub:
         # an update; LC3 bytes per frame per channel (0 for PCM)
         self._format: tuple | None = None
         self._lc3_frame_bytes: int = 0
+        self._use_lc3: bool = False
         self._channels: int = 1
         # Counters since boot, and their value at the last stats(true)
         self._stats: dict[str, int] = dict.fromkeys(_STATS_KEYS, 0)
@@ -48,7 +49,7 @@ class SpeakerStub:
 
     def start(self, cfg: Any = None) -> None:
         # start() while streaming is a legal stop-and-reconfigure on firmware
-        if cfg is None:
+        if not is_table(cfg):
             raise ValueError("Expected a configuration table")
 
         def opt(name: str, default: Any) -> Any:
@@ -106,7 +107,8 @@ class SpeakerStub:
         self._format = fmt
         self._channels = channels
         # duration is in 10 us units (1000 = 10 ms)
-        self._lc3_frame_bytes = bitrate * duration // 800000 if use_lc3 else 0
+        self._use_lc3 = use_lc3
+        self._lc3_frame_bytes = max(0, bitrate * duration // 800000)
         self._volume = volume
         self._streaming = True
 
@@ -119,9 +121,9 @@ class SpeakerStub:
         size = len(data)
         if size == 0:
             return
-        if self._lc3_frame_bytes:
+        if self._use_lc3:
             total = self._lc3_frame_bytes * self._channels
-            if size % total != 0:
+            if total == 0 or size % total != 0:
                 raise ValueError(
                     f"Invalid LC3 data size: {size} "
                     f"(expected multiple of {total})"
@@ -182,12 +184,14 @@ class SpeakerStub:
         A field left out goes back to its build default."""
         if cfg is not None:
             check_table(cfg, 1, "le_audio")
-            budget, gain = cfg["budget"], cfg["gain"]
-            budget = to_integer(budget) if is_number(budget) else _LE_AUDIO_BUDGET
-            gain = to_integer(gain) if is_number(gain) else _LE_AUDIO_GAIN
-            if (budget != 0 and not 10 <= budget <= 100) or not 0 <= gain <= 12:
+            # -1 (and a field left out) means "the build default"
+            budget = opt_integer(cfg["budget"], -1)
+            gain = opt_integer(cfg["gain"], -1)
+            if (budget < -1 or budget > 100 or 0 < budget < 10
+                    or gain < -1 or gain > 12):
                 raise ValueError("budget must be 0 or 10-100, gain 0-12 dB")
-            self._le_budget, self._le_gain = budget, gain
+            self._le_budget = _LE_AUDIO_BUDGET if budget < 0 else budget
+            self._le_gain = _LE_AUDIO_GAIN if gain < 0 else gain
         t = self._runtime.table()
         t["budget"] = self._le_budget
         t["gain"] = self._le_gain

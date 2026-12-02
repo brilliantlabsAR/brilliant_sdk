@@ -10,6 +10,8 @@ import threading
 import time
 from typing import Any
 
+from halo_emulator.stubs._lua import check_integer, check_table
+
 # Preset table from firmware sfxr.c
 SOUND_PRESETS = ("pickup", "laser", "explosion", "powerup", "hit", "jump", "blip")
 
@@ -25,34 +27,21 @@ class SoundStub:
     def _read_options(opts: Any) -> tuple[int, int, int]:
         sample_rate, duration_ms, volume = 16000, 1000, 20
         if opts is not None:
-            try:
-                if opts.sample_rate is not None:
-                    sample_rate = int(opts.sample_rate)
-            except AttributeError:
-                pass
-            try:
-                if opts.duration_ms is not None:
-                    duration_ms = int(opts.duration_ms)
-            except AttributeError:
-                pass
-            try:
-                if opts.volume is not None:
-                    volume = int(opts.volume)
-            except AttributeError:
-                pass
+            check_table(opts, 2, "play")
+
+            def field(name: str, default: int) -> int:
+                # luaL_checkinteger on the field: nil keeps the default
+                value = opts[name]
+                return default if value is None else check_integer(value, -1, "play")
+
+            field("seed", 0)  # checked; the emulator synthesizes nothing
+            sample_rate = field("sample_rate", sample_rate)
+            duration_ms = field("duration_ms", duration_ms)
+            volume = field("volume", volume)
             # Loudness fields added in firmware 0.8.28; same ranges as
             # frame.speaker.start{}, checked before the sample rate
-            budget = gain = 0
-            try:
-                if opts.budget is not None:
-                    budget = int(opts.budget)
-            except AttributeError:
-                pass
-            try:
-                if opts.gain is not None:
-                    gain = int(opts.gain)
-            except AttributeError:
-                pass
+            budget = field("budget", 0)
+            gain = field("gain", 0)
             if budget != 0 and not 10 <= budget <= 100:
                 raise ValueError("budget must be 10-100")
             if not 0 <= gain <= 12:
