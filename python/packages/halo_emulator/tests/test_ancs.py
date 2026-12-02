@@ -25,7 +25,7 @@ def lua(emulator):
 
 def pump(lua):
     """Let a request's result come back; it is delivered as the sleep returns."""
-    lua("frame.sleep(0.02)")
+    lua("frame.sleep(0.1)")
 
 
 def err(lua, call: str) -> str:

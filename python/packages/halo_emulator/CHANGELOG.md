@@ -105,7 +105,13 @@
     `wait()` blocks and `is_running()` stays true for such a script
   * an event is delivered as soon as any `frame.*` call returns, so one
     injected before the script has registered its callback is dropped
-  * callbacks do not nest
+  * callbacks do not nest, nothing is delivered while a coroutine runs, and
+    events of different kinds pending together are delivered by kind
+    (Bluetooth data, buttons, taps, ANCS)
+  * `wait(timeout)` returns after the timeout for a script that is still
+    running
+  * a loop of pure Lua runs at roughly half speed, the cost of the hook that
+    delivers events to it
 * `stop()` ends a script that is in a loop with no `frame.*` call, and
   `execute_lua()` works on the runtime of a stopped script
 * A `frame.ancs` request's result arrives a few milliseconds after the call

@@ -236,6 +236,9 @@ class HaloEmulator:
                     script_path = self._sandbox_dir / script_name
                     code = script_path.read_text(encoding="utf-8")
                     self._lua.execute(code)
+                    # A restart or stop the script caught with pcall on
+                    # its way out still happens
+                    self._system.check_stop()
                     self._idle()
                     break
                 except EmulatorRestartException:
@@ -260,7 +263,11 @@ class HaloEmulator:
             self._lua_thread.join(timeout=2.0)
 
     def wait(self, timeout: float | None = None) -> None:
-        """Block until the Lua script exits (or raises its exception)."""
+        """Block until the Lua script exits (or raises its exception).
+
+        A script that leaves callbacks registered does not exit until
+        :meth:`stop`; with *timeout* this then returns after the timeout
+        with the script still running (check :meth:`is_running`)."""
         if self._lua_thread is not None:
             self._lua_thread.join(timeout=timeout)
         if self._lua_error is not None:

@@ -56,8 +56,10 @@ def test_callback_runs_after_the_frame_call_that_was_in_progress(emulator):
     emulator.connect()
     emulator.execute_lua("frame.button.single(function() N = (N or 0) + 1 end)")
     emulator.inject_button_single()
-    assert emulator.execute_lua("return N") is None  # no frame.* call yet
-    assert emulator.execute_lua("frame.display.clear() return N") == 1
+    # Delivered as the call returns, before the next statement
+    assert emulator.execute_lua(
+        "local before = N frame.display.clear() return before, N"
+    ) == (None, 1)
 
 
 def test_callback_only_app_keeps_running(emulator, tmp_path):
@@ -73,7 +75,7 @@ def test_callback_only_app_keeps_running(emulator, tmp_path):
     emulator.inject_button_single()
     emulator.inject_bluetooth_data(b"echo")
     assert wait_for(lambda: len(emulator.get_bluetooth_sent()) == 3)
-    assert emulator.get_bluetooth_sent() == [b"ready", b"single", b"echo"]
+    assert set(emulator.get_bluetooth_sent()) == {b"ready", b"single", b"echo"}
     emulator.stop()
     assert not emulator.is_running()
 
@@ -120,23 +122,126 @@ def test_stop_breaks_a_busy_loop_that_catches_errors(emulator, tmp_path):
 
 def test_callbacks_do_not_nest(emulator, tmp_path):
     (tmp_path / "main.lua").write_text(
-        "local depth, worst = 0, 0\n"
+        "local depth, worst, n = 0, 0, 0\n"
         "frame.button.single(function()\n"
-        "  depth = depth + 1 worst = math.max(worst, depth)\n"
-        "  frame.sleep(0.05)\n"   # a second press arrives in here
-        "  for i = 1, 2000 do end\n"
+        "  depth = depth + 1 worst = math.max(worst, depth) n = n + 1\n"
+        "  frame.bluetooth.send('in' .. n)\n"
+        "  frame.sleep(0.3)\n"   # the second press arrives in here
+        "  for i = 1, 5000 do end frame.display.clear()\n"
         "  depth = depth - 1\n"
-        "  frame.bluetooth.send(tostring(worst))\n"
+        "  frame.bluetooth.send('worst' .. worst)\n"
         "end)\n"
         "while true do frame.sleep(0.01) end\n"
     )
     emulator.start()
     time.sleep(0.1)
     emulator.inject_button_single()
-    time.sleep(0.02)
+    assert wait_for(lambda: emulator.get_bluetooth_sent() == [b"in1"])
+    emulator.inject_button_single()  # while the first callback sleeps
+    assert wait_for(lambda: len(emulator.get_bluetooth_sent()) == 4)
+    assert emulator.get_bluetooth_sent() == [
+        b"in1", b"worst1", b"in2", b"worst1"
+    ]
+    emulator.stop()
+
+
+def test_stop_ends_a_callback_that_loops(emulator, tmp_path):
+    (tmp_path / "main.lua").write_text(
+        "frame.button.single(function()\n"
+        "  frame.bluetooth.send('in')\n"
+        "  while true do frame.display.clear() end\n"
+        "end)\n"
+        "while true do frame.sleep(0.01) end\n"
+    )
+    emulator.start()
+    time.sleep(0.1)
     emulator.inject_button_single()
-    assert wait_for(lambda: len(emulator.get_bluetooth_sent()) == 2)
-    assert emulator.get_bluetooth_sent() == [b"1", b"1"]
+    assert wait_for(lambda: emulator.get_bluetooth_sent() == [b"in"])
+    emulator.stop()
+    assert not emulator.is_running()
+
+
+def test_stop_ends_a_busy_coroutine(emulator, tmp_path):
+    (tmp_path / "main.lua").write_text(
+        "coroutine.wrap(function() while true do end end)()"
+    )
+    emulator.start()
+    time.sleep(0.05)
+    emulator.stop()
+    assert not emulator.is_running()
+    assert emulator.get_error() is None
+
+
+def test_nothing_is_delivered_inside_a_coroutine(emulator, tmp_path):
+    # The firmware's hook is armed on the main Lua state only
+    (tmp_path / "main.lua").write_text(
+        "local where\n"
+        "frame.button.single(function()\n"
+        "  where = coroutine.isyieldable() and 'coroutine' or 'main'\n"
+        "end)\n"
+        "local co = coroutine.wrap(function()\n"
+        "  frame.bluetooth.send('ready')\n"
+        "  for _ = 1, 30 do frame.sleep(0.01) end\n"
+        "  frame.bluetooth.send(tostring(where))\n"
+        "end)\n"
+        "co()\n"
+        "frame.bluetooth.send(tostring(where))\n"
+        "frame.button.single(nil)\n"
+    )
+    emulator.start()
+    assert wait_for(lambda: emulator.get_bluetooth_sent() == [b"ready"])
+    emulator.inject_button_single()
+    emulator.wait(timeout=3.0)
+    assert emulator.get_bluetooth_sent() == [b"ready", b"nil", b"main"]
+
+
+def test_coroutine_wrap_still_behaves(emulator):
+    emulator.connect()
+    lua = emulator.execute_lua
+    assert lua(
+        "local g = coroutine.wrap(function(a) local b = coroutine.yield(a + 1) "
+        "return b * 2 end) return g(1), g(5)"
+    ) == (2, 10)
+    assert lua(
+        "local g = coroutine.wrap(function() error({code = 3}) end) "
+        "local ok, e = pcall(g) return ok, e.code"
+    ) == (False, 3)
+    assert lua(
+        "local co = coroutine.create(function() return 7 end) "
+        "return coroutine.resume(co)"
+    ) == (True, 7)
+
+
+def test_events_are_drained_by_source(emulator, tmp_path):
+    (tmp_path / "main.lua").write_text(
+        "frame.imu.tap_callback(function() frame.bluetooth.send('tap') end)\n"
+        "frame.button.single(function() frame.bluetooth.send('btn') end)\n"
+        "frame.bluetooth.receive_callback(function(d) frame.bluetooth.send(d) end)\n"
+        "frame.bluetooth.send('ready')\n"
+        "frame.sleep(0.3)\n"
+        "frame.button.single(nil) frame.imu.tap_callback(nil)\n"
+        "frame.bluetooth.receive_callback(nil)\n"
+    )
+    emulator.start()
+    assert wait_for(lambda: emulator.get_bluetooth_sent() == [b"ready"])
+    emulator.inject_imu_tap()
+    emulator.inject_button_single()
+    emulator.inject_bluetooth_data(b"ble1")
+    emulator.inject_button_single()
+    emulator.inject_bluetooth_data(b"ble2")
+    emulator.wait(timeout=3.0)
+    # Bluetooth data first, then buttons, then taps; each in its own order
+    assert emulator.get_bluetooth_sent() == [
+        b"ready", b"ble1", b"ble2", b"btn", b"btn", b"tap"
+    ]
+
+
+def test_caught_light_sleep_at_the_end_still_restarts(emulator, tmp_path):
+    (tmp_path / "main.lua").write_text(
+        "frame.bluetooth.send('boot') pcall(frame.light_sleep, 0.05)"
+    )
+    emulator.start()
+    assert wait_for(lambda: len(emulator.get_bluetooth_sent()) >= 2)
     emulator.stop()
 
 

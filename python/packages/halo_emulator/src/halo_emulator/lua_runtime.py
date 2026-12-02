@@ -32,7 +32,7 @@ from halo_emulator.stubs.time_stubs import TimeStub
 # Lua half of the stub guard: turns a failed call into a Lua error with the
 # position luaL_error would give it.
 _GUARD_LUA = """
-local getinfo = debug.getinfo
+local getinfo, running = debug.getinfo, coroutine.running
 return function(dispatch)
     return function(guard)
         return function(...)
@@ -40,7 +40,8 @@ return function(dispatch)
             if r[1] then
                 -- r[2]: an event arrived. The firmware delivers it at the
                 -- next VM instruction, which is the one after this call
-                if r[2] then dispatch() end
+                -- (on the main thread: see the note at the hook)
+                if r[2] and select(2, running()) then dispatch() end
                 return table.unpack(r, 3, r.n)
             end
             -- r[3]: an error value to raise untouched (lua_error).
@@ -58,11 +59,19 @@ end
 """
 
 # Delivers events to a script that is busy in plain Lua: the firmware's hook
-# fires on the very next instruction; checking every few hundred is the same
-# to a script and costs little.
+# fires on the very next instruction; checking every thousand is the same to
+# a script. Having a hook at all makes the VM take its slow path, so a loop
+# of pure Lua runs at roughly half speed; code that calls frame.* functions
+# is barely affected.
+#
+# The firmware arms its hook on the main Lua state only, so nothing is
+# delivered while a coroutine runs: it is delivered once the main thread runs
+# again. A coroutine still gets a hook here, which only stops or restarts
+# the script, so stop() ends a loop inside one.
 _HOOK_LUA = """
-local dispatch, pending = ...
+local dispatch, pending, check_stop = ...
 local sethook = debug.sethook
+local COUNT = 1000
 local function hook()
     local p = pending()
     if p then
@@ -73,7 +82,40 @@ local function hook()
         dispatch()
     end
 end
-sethook(hook, '', 200)
+sethook(hook, '', COUNT)
+
+local create, resume = coroutine.create, coroutine.resume
+local running = coroutine.running
+local pack, unpack, error, type = table.pack, table.unpack, error, type
+local function cohook() check_stop() end
+local function new(f)
+    local co = create(f)
+    sethook(co, cohook, '', COUNT)
+    return co
+end
+-- Back on the main thread after a coroutine ran: what arrived meanwhile is
+-- delivered now, at the main thread's next instruction
+local function back(...)
+    if pending() and select(2, running()) then dispatch() end
+    return ...
+end
+coroutine.create = new
+coroutine.resume = function(...)
+    return back(resume(...))
+end
+coroutine.wrap = function(f)
+    local co = new(f)
+    return function(...)
+        local r = pack(resume(co, ...))
+        if r[1] then
+            return back(unpack(r, 2, r.n))
+        end
+        -- as coroutine.wrap: a string error gets the caller's position
+        error(r[2], type(r[2]) == 'string' and 2 or 0)
+    end
+end
+-- puts the main hook back to its normal rate (after a stop was unwound)
+return function() sethook(hook, '', COUNT) end
 """
 
 
@@ -104,8 +146,8 @@ def _make_guard(fn: Callable, system: SystemStub) -> Callable:
     max_args = _max_positional(fn)
 
     def guard(nargs: int, *args: Any) -> tuple:
-        if system._interrupt is not None:
-            raise system._interrupt
+        # Also how stop() reaches a callback, where nothing is dispatched
+        system.check_stop()
         # Lua passes its argument count, since a trailing nil and a missing
         # argument both arrive here as None (see _lua.nargs)
         _lua.set_nargs(nargs)
@@ -355,10 +397,10 @@ def build_lua_runtime(
 
     # ---- final frame registration ----
     _wrap = rt.execute(_GUARD_LUA)(system.dispatch_pending)
-    system._arm_hook = lambda: rt.execute(
-        _HOOK_LUA, system.dispatch_pending, system.pending
+    _arm = rt.eval("function(src, ...) return load(src)(...) end")
+    system._arm_hook = _arm(
+        _HOOK_LUA, system.dispatch_pending, system.pending, system.check_stop
     )
-    system._arm_hook()
     file_stub._guard = lambda fn: _wrap(_make_guard(fn, system))
     _guard_table(rt, frame, system, _wrap)
     g.frame = frame

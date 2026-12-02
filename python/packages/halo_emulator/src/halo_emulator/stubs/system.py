@@ -57,6 +57,15 @@ _MEM_INTERNAL_LARGEST_DEN = 306_160
 _MEM_MIN_FREE = 1_024
 
 
+# Order in which the firmware's hook drains its event sources (Bluetooth
+# data, button, tap, ANCS); events of one source keep their order
+_SOURCE_ORDER = {
+    "ble": 0,
+    "button_single": 1, "button_double": 1, "button_long": 1,
+    "imu_tap": 2,
+    "ancs": 4,
+}
+
 # Event type -> frame.wakeup_source() value
 _WAKE_SOURCES = {
     "ble": "ble",
@@ -114,28 +123,38 @@ class SystemStub:
         2 when a stop or restart is unwinding the script."""
         if self._interrupt is not None:
             return 2
-        return not self._draining and (
-            not self._event_queue.empty() or self._stop_event.is_set()
-        )
+        if self._stop_event.is_set():
+            return True
+        return not self._draining and not self._event_queue.empty()
+
+    def check_stop(self) -> None:
+        """Raise if the script is being stopped or restarted. Works inside
+        a callback and inside a coroutine, where nothing is dispatched."""
+        if self._interrupt is not None:
+            raise self._interrupt
+        if self._stop_event.is_set():
+            self._interrupt = EmulatorStopException("Emulator stopped")
+            raise self._interrupt
 
     def dispatch_pending(self) -> None:
         """Deliver every queued event. Called on the Lua thread only. Not
         re-entered: a callback runs to completion before the next event."""
-        if self._interrupt is not None:
-            raise self._interrupt
+        self.check_stop()
         if self._draining:
             return
         self._draining = True
         try:
             while True:
-                if self._stop_event.is_set():
-                    raise EmulatorStopException("Emulator stopped")
+                self.check_stop()
                 events = self._event_queue.drain()
                 if not events:
                     return
+                if any(event.type == "stop" for event in events):
+                    self._stop_event.set()
+                    self.check_stop()
+                # The firmware drains one source at a time, in this order
+                events.sort(key=lambda e: _SOURCE_ORDER.get(e.type, 9))
                 for event in events:
-                    if event.type == "stop":
-                        raise EmulatorStopException("Emulator stopped")
                     self._dispatch_fn(event)
         except (EmulatorStopException, EmulatorRestartException) as exc:
             self._interrupt = exc

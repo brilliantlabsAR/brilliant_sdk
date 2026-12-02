@@ -134,8 +134,10 @@ a loop of short sleeps where the script waits for events.
 
 Inject after `start()` or `connect()`, and give the script a moment to
 register its callbacks: a VM start discards Bluetooth data, button presses and
-taps that are still pending, and an event that arrives before its callback is
-registered is dropped, both as on the device.
+taps that are still pending, and an event delivered while its callback is not
+registered is dropped, both as on the device. Events of different kinds that
+are pending together are delivered by kind (Bluetooth data, then buttons,
+then taps, then ANCS), each kind in arrival order.
 
 ### Configuration
 
@@ -267,7 +269,14 @@ registered ends when its main chunk returns. In REPL mode (`connect()` and
 call; nothing runs between calls.
 
 Callbacks do not nest: one runs to completion before the next event is
-delivered. `stop()` also ends a script that never calls a `frame.*` function.
+delivered. Nothing is delivered while a coroutine is running; it is delivered
+when the main thread runs again (the firmware's hook is on the main Lua
+state). `stop()` also ends a script that never calls a `frame.*` function,
+with one exception: a callback that loops without calling any `frame.*`
+function cannot be interrupted, here or on the device.
+
+`wait(timeout)` returns after the timeout if the script is still running,
+which a script with callbacks registered always is; check `is_running()`.
 
 An error inside a button, tap or Bluetooth receive callback does not stop the
 script: it is logged (Python logger `halo_emulator`, level `ERROR`) and the
@@ -490,7 +499,7 @@ The Lua VM runs in a dedicated `threading.Thread`. Python never calls into lupa 
 
 1. Python writes `Event` objects to a thread-safe `queue.Queue`
 2. The Lua thread checks the queue as each `frame.*` call returns, and from a
-   Lua count hook (every 200 VM instructions) for code that calls none
+   Lua count hook (every 1000 VM instructions) for code that calls none
 3. Queued events are dispatched (Lua callbacks fired) from within the Lua
    thread, one callback at a time
 
@@ -500,6 +509,8 @@ This means Lua callback dispatch is always safe, and Python injection calls (`in
 what arrived when it returns. `frame.yield()` returns at once, which gives
 pending callbacks a place to run. The hook uses Lua's one debug-hook slot, as
 the firmware's does: a script that calls `debug.sethook` itself replaces it.
+Having the hook makes a loop of pure Lua run at roughly half speed; code that
+calls `frame.*` functions is barely affected.
 
 `emulator.stop()` sets a `threading.Event` that `frame.sleep()` checks, then raises an internal exception that propagates through lupa and terminates the Lua loop cleanly.
 
