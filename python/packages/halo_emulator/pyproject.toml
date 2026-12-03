@@ -21,11 +21,17 @@ authors = [
     { name = "luke-brilliant" },
 ]
 description = "Emulator for the Brilliant Labs Halo smart glasses Lua runtime"
+readme = "README.md"
 classifiers = [
     "Programming Language :: Python :: 3",
     "License :: OSI Approved :: BSD License",
     "Operating System :: OS Independent",
 ]
+
+[project.urls]
+"Homepage" = "https://github.com/brilliantlabsAR/brilliant_sdk/tree/main/python/packages/halo_emulator"
+"Bug Tracker" = "https://github.com/brilliantlabsAR/brilliant_sdk/issues"
+"Changelog" = "https://github.com/brilliantlabsAR/brilliant_sdk/blob/main/python/packages/halo_emulator/CHANGELOG.md"
 
 [project.optional-dependencies]
 dev = [
