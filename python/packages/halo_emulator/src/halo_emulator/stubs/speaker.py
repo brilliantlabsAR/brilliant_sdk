@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 from halo_emulator.stubs import _lua
-from halo_emulator.stubs._lua import check_table, is_table, opt_integer
+from halo_emulator.stubs._lua import check_encoder, check_table, is_table, opt_integer
 
 # frame.speaker.stats() counters, in firmware order. The emulator plays no
 # audio, so only the ones a script drives directly ever move: starts,
@@ -64,8 +64,7 @@ class SpeakerStub:
             # lua_isnumber ? lua_tointeger : default
             return opt_integer(cfg[name], default)
 
-        # Firmware treats any encoder other than "lc3" as pcm — no validation
-        use_lc3 = cfg["encoder"] in ("lc3", b"lc3")
+        use_lc3 = check_encoder(cfg["encoder"])
 
         sample_rate = opt("sample_rate", 8000)
         if sample_rate not in (8000, 16000):

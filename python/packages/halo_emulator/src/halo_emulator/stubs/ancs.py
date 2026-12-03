@@ -36,7 +36,7 @@ CATEGORIES = (
 ERRORS = (
     "unknown_command", "invalid_command", "invalid_parameter",
     "action_failed", "timeout", "disconnected", "too_large",
-    "not_encrypted", "no_memory", "error",
+    "not_encrypted", "not_permitted", "no_memory", "error",
 )
 
 _NOTIF_QUEUE_LEN = 16
@@ -372,11 +372,11 @@ class AncsStub:
             if not request:
                 raise ValueError("no attributes requested")
         with self._lock:
-            refused = self._begin()
+            refused = self._begin(needs_subscription=True)
             if refused:
                 return False, refused
             result: dict[str, Any] = {"uid": uid}
-            error = self._next_error.pop("attributes", None) or self._no_data_source()
+            error = self._next_error.pop("attributes", None)
             n = self._notifications.get(uid)
             if error is None and n is None:
                 error = "invalid_parameter"  # the phone does not know this uid
@@ -410,34 +410,29 @@ class AncsStub:
         self._signal_later()
         return True
 
-    def _begin(self) -> str | None:
+    def _begin(self, needs_subscription: bool = False) -> str | None:
         """Why a request is refused, or None after marking one in flight."""
         if not self._available:
             return "unavailable"
         if self._busy:
             return "busy"
+        # Attribute replies only arrive while subscribed (a notification
+        # callback is registered), so firmware refuses the request at once
+        if needs_subscription and not self._subscribed():
+            return "not_subscribed"
         self._busy = True
         return None
-
-    def _no_data_source(self) -> str | None:
-        # Responses arrive on a characteristic firmware enables only while
-        # subscribed; without it the request times out (after 15 s on a
-        # device, at once here)
-        return None if self._subscribed() else "timeout"
 
     def get_app_attributes(self, app_identifier: Any = None) -> Any:
         app_id = _check_string(app_identifier, 1, "get_app_attributes")
         if not app_id or len(app_id.encode("latin-1")) > _APP_ID_MAX:
             return False, "invalid_app_identifier"
         with self._lock:
-            refused = self._begin()
+            refused = self._begin(needs_subscription=True)
             if refused:
                 return False, refused
             result: dict[str, Any] = {"app_identifier": app_id}
-            error = (
-                self._next_error.pop("app_attributes", None)
-                or self._no_data_source()
-            )
+            error = self._next_error.pop("app_attributes", None)
             if error is not None:
                 result["error"] = error
             elif app_id in self._app_names:

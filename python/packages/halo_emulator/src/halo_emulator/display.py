@@ -17,6 +17,7 @@ from PIL import Image, ImageDraw
 from halo_emulator.stubs import _lua
 from halo_emulator.stubs._lua import (
     check_integer,
+    check_integer_named,
     check_table,
     is_number,
     lua_typename,
@@ -468,12 +469,9 @@ class DisplayBuffer:
         if len(values) > 64:
             raise ValueError("too many polygon points (max 64)")
         flat = []
-        for v in values:
-            if v is None:
-                raise TypeError(
-                    "bad argument #-1 to 'polygon' (number expected, got nil)"
-                )
-            flat.append(_low_clamp(_c_int(v, -1, "polygon")) - 1)
+        for i, v in enumerate(values, 1):
+            v = check_integer_named(v, f"point {i}")
+            flat.append(_low_clamp((v + 0x80000000) % 0x100000000 - 0x80000000) - 1)
         coords = [(flat[i], flat[i + 1]) for i in range(0, len(flat) - 1, 2)]
         self._canvas_polygon(coords, rgb + (255,))
 
@@ -757,10 +755,11 @@ class DisplayBuffer:
         return None
 
     def set_pan(self, x: int = None, y: int = None) -> None:
-        # Stored as int8 and read back as stored; only the panel driver
-        # limits the shift it applies (to +/-50)
-        self._pan_x = (_c_int(x, 1, "set_pan") + 128) % 256 - 128
-        self._pan_y = (_c_int(y, 2, "set_pan") + 128) % 256 - 128
+        # Limited to the panel's +/-50 before it is stored
+        x = check_integer(x, 1, "set_pan")
+        y = check_integer(y, 2, "set_pan")
+        self._pan_x = max(-50, min(50, x))
+        self._pan_y = max(-50, min(50, y))
 
     def get_pan(self) -> tuple[int, int]:
         return (self._pan_x, self._pan_y)

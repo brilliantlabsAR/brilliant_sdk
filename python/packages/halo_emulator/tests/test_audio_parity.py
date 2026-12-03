@@ -196,7 +196,15 @@ def test_failed_microphone_start_stops_the_running_stream(lua):
 
 
 def test_microphone_start_field_handling(lua):
-    lua("frame.microphone.start{encoder='opus', channels=7}")  # PCM, unchecked
+    assert err(lua, "frame.microphone.start{encoder='opus'}") == (
+        'Encoder must be "pcm" or "lc3"'
+    )
+    assert err(lua, "frame.speaker.start{encoder='opus'}") == (
+        'Encoder must be "pcm" or "lc3"'
+    )
+    assert err(lua, "frame.microphone.start{channels=7}") == "Channels must be 1 or 2"
+    assert err(lua, "frame.microphone.start{channels=0}") == "Channels must be 1 or 2"
+    lua("frame.microphone.start{encoder=true, channels=2}")  # not a string: PCM
     assert lua("return frame.microphone.status()") == "streaming"
     lua("frame.microphone.start{gain='abc'}")  # not a number: ignored
     assert lua("return frame.microphone.gain()") == 1

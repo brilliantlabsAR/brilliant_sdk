@@ -1,4 +1,4 @@
-"""frame.time.* stubs — mirrors firmware 0.8.8 lua_time.c."""
+"""frame.time.* stubs — mirrors firmware 0.8.34 lua_time.c."""
 from __future__ import annotations
 
 import datetime
@@ -8,11 +8,9 @@ from typing import Any
 
 from halo_emulator.stubs import _lua
 
-# The firmware takes an optional sign, then sscanf("%u:%u"): blanks before
-# either number are skipped, each may carry a sign of its own (a negative
-# one wraps to a huge unsigned value) and anything after the minutes is
-# ignored
-_ZONE_RE = re.compile(r"^([+-]?)\s*([+-]?)(\d+):\s*([+-]?)(\d+)")
+# An optional sign, one or two hour digits, a colon, two minute digits and
+# nothing else
+_ZONE_RE = re.compile(r"([+-]?)([0-9]{1,2}):([0-9]{2})", re.ASCII)
 
 # The last second the host can break down, less the largest zone offset
 _MAX_TIME = 253402300799 - 14 * 3600
@@ -56,16 +54,13 @@ class TimeStub:
         offset = _lua.check_string(offset, 1, "zone")
         if isinstance(offset, bytes):
             offset = offset.decode("latin-1")
-        m = _ZONE_RE.match(offset)
+        # Read as a C string: anything after a NUL is not seen
+        m = _ZONE_RE.fullmatch(offset.split("\0", 1)[0])
         if not m:
             raise ValueError("time zone must be in format '+HH:MM' or '-HH:MM'")
         sign = -1 if m.group(1) == "-" else 1
-        hour = int(m.group(3))
-        minute = int(m.group(5))
-        if m.group(2) == "-" and hour:
-            hour = 2 ** 32 - hour
-        if m.group(4) == "-" and minute:
-            minute = 2 ** 32 - minute
+        hour = int(m.group(2))
+        minute = int(m.group(3))
         if (sign > 0 and hour > 14) or (sign < 0 and hour > 12):
             raise ValueError("hour must be between -12 and +14")
         if minute not in (0, 30, 45):
