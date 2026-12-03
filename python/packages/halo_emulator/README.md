@@ -15,6 +15,8 @@ Key features:
 - **Interactive REPL** — `halo-emulator ./app/` opens a live pygame window and Python REPL
 - **Sandboxed filesystem** — `frame.file.*` operations run against a real directory
 
+The emulator follows **Halo firmware 0.8.34**: `frame.FIRMWARE_VERSION` is `"0.8.34-emulator"`. Each `frame.*` function was checked against that firmware's source for its arguments, return values, error messages and state; the remaining differences are listed under [Known differences](#known-differences-from-the-device).
+
 ## Installation
 
 ```bash
@@ -318,7 +320,7 @@ here, so check `largest` rather than relying on an error.
 `stay_awake()` is false on every VM start, and `battery_level()` and
 `battery_voltage()` return floats (`85.0`), as on the device.
 
-Constants: `HARDWARE_VERSION` (`"halo"`, the device's value), `FIRMWARE_VERSION` (`"0.8.12-emulator"`), `GIT_TAG` (`"emulator"`). To tell the emulator from a device, test `frame.GIT_TAG == "emulator"`. The Secure Enclave revision is read with `frame.get_se_revision()` (`"0.0.0"` here); the firmware no longer sets a `frame.SE_REVISION` constant.
+Constants: `HARDWARE_VERSION` (`"halo"`, the device's value), `FIRMWARE_VERSION` (`"0.8.34-emulator"`), `GIT_TAG` (`"emulator"`). To tell the emulator from a device, test `frame.GIT_TAG == "emulator"`. The Secure Enclave revision is read with `frame.get_se_revision()` (`"0.0.0"` here); the firmware no longer sets a `frame.SE_REVISION` constant.
 
 ### Time — `frame.time.*`
 `utc`, `zone`, `date`
@@ -493,6 +495,19 @@ and `gain(n)` needs a running stream and raises on a value outside -10..10.
 (the 32 echo-canceller parameters, with the firmware's ranges, defaults and
 cross-checks) validate, store and return their settings; they change nothing
 else in the emulator.
+
+## Known differences from the device
+
+- **No hardware effects**: no audio is produced or captured, the camera returns a test card or a supplied picture, and the display's `power_save` state is tracked but the buffer keeps rendering.
+- **Memory**: `frame.memory()` models the device's heaps but the Lua VM is not limited; an allocation that would fail on the device succeeds.
+- **Script errors**: an error in the main chunk ends the script and is reported by `get_error()`; the device keeps the VM and its registered callbacks alive.
+- **Error positions**: after a tail call (`return frame.f(...)`) an error has no position; the device reports that line. Chunk names differ (`[string "<python>"]`).
+- **`print()`**: the print handler gets one tab-joined line per call; the device sends each argument separately with no newline.
+- **Return counts**: a function that returns nothing on the device returns one `nil` (visible only through `select('#', ...)`).
+- **`frame.microphone.diag('stats')`** returns an empty table.
+- **`dofile` / `loadfile`** read the host filesystem, not the sandbox.
+- **REPL mode** (`connect()` + `execute_lua()`): pending events are delivered during the next `execute_lua()` call; the device delivers them while idle.
+- **Speed**: timing is the host's, and a loop of pure Lua runs at roughly half the host's speed because of the hook that delivers events.
 
 ## Architecture Notes
 

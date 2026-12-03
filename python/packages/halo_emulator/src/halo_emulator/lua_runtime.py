@@ -234,7 +234,7 @@ def build_lua_runtime(
     # ---- constants ----
     frame.HARDWARE_VERSION = "halo"  # the firmware's board name
     # Firmware version whose behavior this emulator mirrors
-    frame.FIRMWARE_VERSION = "0.8.12-emulator"
+    frame.FIRMWARE_VERSION = "0.8.34-emulator"
     frame.GIT_TAG = "emulator"
 
     # ---- system ----
