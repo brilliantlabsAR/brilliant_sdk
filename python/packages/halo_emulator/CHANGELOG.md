@@ -1,3 +1,12 @@
+## 3.1.0
+
+### Added
+
+* `frame.watchdog.last_reset()`, added to Halo firmware after 0.8.34. On a
+  device it returns a table describing the last watchdog reset, reset after a
+  CPU fault or CPU lockup, or `nil` if there has been none. The emulator never takes such a reset, so it
+  always returns `nil`
+
 ## 3.0.0
 
 ### Added

@@ -24,6 +24,15 @@ two regions), `peak`, `lua` (VM size), and `regions.internal` / `regions.itcm`
 with `total`/`free`/`largest`/`peak` each. Call `collectgarbage()` first;
 about 0.5 ms a call, so not every frame.
 
+Reset record (Halo, firmware after 0.8.34; feature-detect with
+`if frame.watchdog then`): `frame.watchdog.last_reset()` → `nil` if Halo has
+no record of a watchdog reset, a reset after a CPU fault or a CPU lockup, else
+a table: `watchdog`, `local_reset`, `ble_left_running` (booleans),
+`reset_status`, `faults` (integers), `build` (commit, as `frame.GIT_TAG`), and
+optional `hang`, `fault` and `last_fault` tables whose addresses and registers
+are hex strings. Ordinary reboots, updates and wakes from sleep keep the
+record; the next such reset replaces it. The emulator always returns `nil`.
+
 ## Display — `frame.display.*`
 
 Frame: 640×400, **buffered** — nothing appears until `frame.display.show()`.

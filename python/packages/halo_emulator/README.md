@@ -298,13 +298,18 @@ clears the callback and `frame.button.single()` is an error.
 `pcall(frame.light_sleep, 5)` the next `frame.*` call unwinds the script.
 
 ### System
-`sleep`, `light_sleep`, `standby`, `yield`, `stay_awake`, `reboot`, `battery_level`, `battery_voltage`, `battery_charging`, `wakeup_source`, `get_eui`, `get_se_revision`, `memory`
+`sleep`, `light_sleep`, `standby`, `yield`, `stay_awake`, `reboot`, `battery_level`, `battery_voltage`, `battery_charging`, `wakeup_source`, `get_eui`, `get_se_revision`, `memory`, `watchdog.last_reset`
 
 Sleep semantics follow firmware 0.8.8: `standby([s])` resumes in place after a
 timeout or injected wake event; `light_sleep([s])` restarts the Lua VM and runs
 the entry script from the top on wake (check `frame.wakeup_source()` there);
 `sleep()` with no argument deep-sleeps and stops the emulator.
 `frame.on_wakeup()` was removed in firmware 0.8.8 and is not provided.
+
+`watchdog.last_reset()` (firmware after 0.8.34; test `if frame.watchdog then`)
+returns the device's record of its last watchdog reset, reset after a CPU
+fault or CPU lockup, or `nil` if there has been none. The emulator never takes such a reset, so it always
+returns `nil`.
 
 `memory()` (firmware 0.8.34 and later) returns the device's table: `total`,
 `free`, `largest`, `peak` and `lua` in bytes, plus `regions.internal` and
