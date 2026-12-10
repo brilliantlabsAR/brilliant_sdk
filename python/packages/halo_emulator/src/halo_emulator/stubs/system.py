@@ -347,3 +347,9 @@ class SystemStub:
 
     def get_se_revision(self) -> str:
         return "0.0.0"
+
+    def watchdog_last_reset(self) -> None:
+        """frame.watchdog.last_reset(): the record of the last reset that
+        kept RAM (a watchdog reset after a hang, a reset after a CPU fault,
+        or a CPU lockup). The emulator never takes one, so there is no record."""
+        return None

@@ -254,6 +254,9 @@ def build_lua_runtime(
     frame.get_eui = system.get_eui
     frame.memory = system.memory
     frame.get_se_revision = system.get_se_revision
+    watchdog = rt.table()
+    watchdog.last_reset = system.watchdog_last_reset
+    frame.watchdog = watchdog
 
     # frame.yield is a Lua keyword — must be set via execute() after registering frame
     g.frame = frame
