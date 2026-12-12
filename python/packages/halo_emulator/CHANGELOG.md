@@ -7,6 +7,12 @@
   CPU fault or CPU lockup, or `nil` if there has been none. The emulator never takes such a reset, so it
   always returns `nil`
 
+### Fixed
+
+* `EmulatorBrilliantMsg` now passes one tab-separated string per Lua
+  `print()` to handlers attached after `connect()`, just as it does at app
+  start. `detach_print_response_handler()` stops delivery in the current VM
+
 ## 3.0.0
 
 ### Added

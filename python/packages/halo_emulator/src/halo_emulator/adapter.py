@@ -226,9 +226,10 @@ class EmulatorBrilliantMsg:
 
     def attach_print_response_handler(self, handler: Callable = print) -> None:
         """Route Lua print() output to *handler*."""
+        # A VM started without a handler has no wrapper to pick up the change.
+        if self._emu._lua is not None and self._emu._print_handler is None:
+            self._emu._install_lua_print()
         self._emu._print_handler = handler
-        if self._emu._lua is not None:
-            self._emu._lua.globals().print = handler
 
     def detach_print_response_handler(self) -> None:
         """Stop routing Lua print() output."""
