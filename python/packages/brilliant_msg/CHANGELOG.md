@@ -1,3 +1,7 @@
+## Unreleased
+
+* `RxPhoto(is_raw=True)`: the first raw photo after `attach()` no longer gets the cached JPEG header twice, which made it fail to decode (or come out 623 bytes too long with `upright=False`)
+
 ## 7.3.0
 
 * `camera.lua`, `audio.lua`: photo and audio packets carry at most 240 data bytes (less if the MTU is smaller), so each notification fits one 251-byte Bluetooth link-layer packet, including over the EATT bearers Android uses. They were sized to the MTU (up to 508 bytes), taking two link-layer packets each. From a Halo dev kit at a 15 ms interval, photos arrived faster this way: iPhone 14 48 vs 42 kB/s, Pixel 7 Pro 80 vs 75 kB/s. Sizes are read per call; `audio.lua` read the MTU once when loaded
