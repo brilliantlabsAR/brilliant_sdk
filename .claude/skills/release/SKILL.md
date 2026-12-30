@@ -123,9 +123,25 @@ it requires:
 `--token`. Inspect the built wheel before uploading (`unzip -l`) to confirm data
 files are present and no `__pycache__` crept in.
 
-**npm** — requires a granular access token with 2FA bypass. Verify with
-`npm whoami`; an `E401` means the token expired, not that config is missing. Check
-the tarball contents with `npm pack --dry-run`.
+**npm** — a maintainer publishes interactively with 2FA. Check the tarball contents
+with `npm pack --dry-run`, then have the maintainer run these in their own terminal,
+since both open a browser to authenticate:
+
+```bash
+npm login     # if `npm whoami` returns E401
+npm publish <path-to-package>
+```
+
+- Don't create a granular access token that bypasses 2FA. npm is targeting
+  2027-02-28 to end direct publishing with them, and will expire existing ones
+  ([announcement](https://github.blog/changelog/2026-12-14-npm-ending-bypass-2fa-direct-publishing-feb-28-2027-whats-next-ga/)).
+- A new version can take several minutes to appear after `npm publish` succeeds.
+  Wait until `npm view <name> version` shows it before requesting the tarball: a 404
+  for the tarball is cached for 5 minutes, and installs fail until it expires.
+- The longer-term option is [trusted publishing](https://docs.npmjs.com/trusted-publishers)
+  from a GitHub Actions workflow, which needs no stored token. It is configured per
+  package on npmjs.com, and a new configuration expires unless it publishes
+  successfully within 2 days, so set it up just before a release.
 
 **pub.dev** — use `flutter pub publish`, not `dart pub publish`. Run `--dry-run`
 first and expect zero warnings; the `pubspec_overrides.yaml` *hints* are normal in
