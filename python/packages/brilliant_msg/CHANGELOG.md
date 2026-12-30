@@ -1,6 +1,7 @@
 ## Unreleased
 
 * `RxPhoto(is_raw=True)`: the first raw photo after `attach()` no longer gets the cached JPEG header twice, which made it fail to decode (or come out 623 bytes too long with `upright=False`)
+* `RxPhoto`: a photo that fails to decode no longer makes every later photo fail until the next `attach()`, and a photo that starts arriving before the previous one is processed is no longer mixed into it
 
 ## 7.3.0
 

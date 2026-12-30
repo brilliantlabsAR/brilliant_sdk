@@ -69,10 +69,16 @@ class RxPhoto:
         self._raw_offset += len(chunk)
 
         if flag == self.final_chunk_flag:
+            # Take the image and reset now, so that neither a failure to process
+            # it nor a photo arriving before it is processed affects the next one
+            image_data = bytes(self._image_data)
+            self._image_data.clear()
+            self._raw_offset = 0
+
             # Process complete image (thread-safe: the emulator invokes
             # handlers from its Lua thread, where asyncio.create_task would
             # fail silently)
-            future = asyncio.run_coroutine_threadsafe(self._process_complete_image(), event_loop(self._loop))
+            future = asyncio.run_coroutine_threadsafe(self._process_complete_image(image_data), event_loop(self._loop))
             future.add_done_callback(self._log_processing_error)
 
     @staticmethod
@@ -82,7 +88,7 @@ class RxPhoto:
             exc = future.exception()
             _log.error("Failed to process received image: %s", exc, exc_info=exc)
 
-    async def _process_complete_image(self) -> None:
+    async def _process_complete_image(self, image_data: bytes) -> None:
         """Process and queue a complete image once all chunks are received"""
         if self.is_raw:
             # Prepend stored JPEG header for raw images
@@ -92,9 +98,9 @@ class RxPhoto:
                     f"No JPEG header found for quality {self.quality} "
                     f"and resolution {self.resolution} - request full JPEG first"
                 )
-            final_image = self._jpeg_header_map[key] + bytes(self._image_data)
+            final_image = self._jpeg_header_map[key] + image_data
         else:
-            final_image = bytes(self._image_data)
+            final_image = image_data
             # Store JPEG header for future raw images
             if self.quality is not None and self.resolution is not None:
                 key = f"{self.quality}_{self.resolution}"
@@ -110,10 +116,6 @@ class RxPhoto:
             final_image = output.getvalue()
 
         await self.queue.put(final_image)
-
-        # Reset state
-        self._image_data.clear()
-        self._raw_offset = 0
 
     async def attach(self, frame: BrilliantMsg) -> asyncio.Queue:
         """
