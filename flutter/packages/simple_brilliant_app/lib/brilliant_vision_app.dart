@@ -187,9 +187,6 @@ mixin BrilliantVisionAppState<T extends StatefulWidget> on SimpleFrameAppState<T
             blueGain: manualBlueGain);
       }
 
-      // if we've saved the header from a previous photo, we can request the raw data without the header
-      bool requestRaw = RxPhoto.hasJpegHeader(qualityValues[currQualIndex], currRes);
-
       _stopwatch.reset();
       _stopwatch.start();
 
@@ -198,13 +195,13 @@ mixin BrilliantVisionAppState<T extends StatefulWidget> on SimpleFrameAppState<T
         resolution: currRes,
         qualityIndex: currQualIndex,
         pan: currPan,
-        raw: requestRaw,
       );
 
       await frame!.sendMessage(0x0d, captureSettings.pack());
 
-      // synchronously await the image response (and add jpeg header if necessary)
-      Uint8List imageData = await RxPhoto(quality: qualityValues[currQualIndex], resolution: currRes, isRaw: false, upright: upright).attach(frame!.dataResponse).first;
+      // synchronously await the image response, always a full JPEG: raw photos would
+      // save only the 623-byte header, and Halo doesn't support them
+      Uint8List imageData = await RxPhoto(quality: qualityValues[currQualIndex], resolution: currRes, upright: upright).attach(frame!.dataResponse).first;
 
       // received a whole-image Uint8List with jpeg header included
       _stopwatch.stop();

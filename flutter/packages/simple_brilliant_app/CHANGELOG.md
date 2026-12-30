@@ -1,3 +1,7 @@
+## Unreleased
+
+* `BrilliantVisionAppState.capture()` always requests a full JPEG. Once a photo had been taken it requested later ones at the same quality and resolution without their JPEG header, but received them as full photos, so they could not be decoded
+
 ## 9.1.2
 
 * Teleprompter example: pages are drawn on the device with `text_page.lua` at each line's x/y offset, and on Halo text is laid out with `CircularTextLayout` to fit the round display
