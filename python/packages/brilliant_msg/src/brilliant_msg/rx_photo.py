@@ -130,12 +130,6 @@ class RxPhoto:
         self._image_data = []
         self._raw_offset = 0
 
-        if self.is_raw:
-            # Pre-populate image data with stored JPEG header
-            key = f"{self.quality}_{self.resolution}"
-            if key in self._jpeg_header_map:
-                self._image_data.extend(self._jpeg_header_map[key])
-
         # subscribe for notifications
         frame.register_data_response_handler(self, [self.non_final_chunk_flag, self.final_chunk_flag], self.handle_data)
 
