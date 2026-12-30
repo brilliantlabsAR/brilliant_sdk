@@ -2,6 +2,7 @@
 
 * `RxPhoto(is_raw=True)`: the first raw photo after `attach()` no longer gets the cached JPEG header twice, which made it fail to decode (or come out 623 bytes too long with `upright=False`)
 * `RxPhoto`: a photo that fails to decode no longer makes every later photo fail until the next `attach()`, and a photo that starts arriving before the previous one is processed is no longer mixed into it
+* `RxPhoto`: the JPEG header of a damaged photo is no longer saved for raw photos. If the first full photo at a quality and resolution had lost data from its header, every raw photo there was broken until the app restarted; now the next good full photo supplies the header. `has_jpeg_header()` now stays false on Halo, whose header is 629 bytes: `frame.camera.read_raw()` returns sensor data there, not a JPEG without its header, so raw photos only work on Frame
 
 ## 7.3.0
 

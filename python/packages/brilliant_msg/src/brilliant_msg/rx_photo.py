@@ -10,6 +10,28 @@ from brilliant_msg._event_loop import event_loop
 logging.basicConfig()
 _log = logging.getLogger("RxPhoto")
 
+# Length of the JPEG header that Frame sends, and leaves out of raw images
+_JPEG_HEADER_LENGTH = 623
+
+
+def _jpeg_header(image: bytes) -> Optional[bytes]:
+    """
+    The header of a complete JPEG image, or None if it can't be used for raw images:
+    its segments must run unbroken to the start of the scan data, exactly where a raw
+    image begins. Halo's header is 629 bytes, and Halo doesn't send headerless JPEGs.
+    """
+    header = image[:_JPEG_HEADER_LENGTH]
+    if len(header) < _JPEG_HEADER_LENGTH or header[:2] != b"\xff\xd8":
+        return None
+
+    pos = 2
+    while pos + 4 <= _JPEG_HEADER_LENGTH and header[pos] == 0xFF:
+        marker = header[pos + 1]
+        pos += 2 + int.from_bytes(header[pos + 2:pos + 4], "big")
+        if marker == 0xDA:  # start of scan, the last segment of the header
+            return header if pos == _JPEG_HEADER_LENGTH else None
+    return None
+
 class RxPhoto:
     # Static storage for JPEG headers
     _jpeg_header_map: Dict[str, bytes] = {}
@@ -105,7 +127,12 @@ class RxPhoto:
             if self.quality is not None and self.resolution is not None:
                 key = f"{self.quality}_{self.resolution}"
                 if key not in self._jpeg_header_map:
-                    self._jpeg_header_map[key] = final_image[:623]
+                    header = _jpeg_header(final_image)
+                    if header is not None:
+                        self._jpeg_header_map[key] = header
+                    else:
+                        _log.debug("Not storing the JPEG header for %s: not a complete %d-byte header",
+                                   key, _JPEG_HEADER_LENGTH)
 
         if self.upright:
             # Rotate image -90 degrees (or 90 degrees counterclockwise, in PIL)

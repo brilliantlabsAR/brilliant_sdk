@@ -50,3 +50,38 @@ async def test_back_to_back_photos_are_kept_apart():
 
     assert await asyncio.wait_for(queue.get(), timeout=2.0) == b"first"
     assert await asyncio.wait_for(queue.get(), timeout=2.0) == b"second"
+
+
+def frame_jpeg_header() -> bytes:
+    """A header with the segment layout Frame's firmware sends (623 bytes)"""
+    header = b"\xff\xd8"
+    for marker, length in ((0xE0, 16), (0xDB, 67), (0xDB, 67), (0xC0, 17), (0xC4, 31),
+                           (0xC4, 31), (0xC4, 181), (0xC4, 181), (0xDA, 12)):
+        header += bytes([0xFF, marker]) + length.to_bytes(2, "big") + bytes(length - 2)
+    return header
+
+
+async def test_header_of_a_damaged_photo_is_not_cached(monkeypatch):
+    monkeypatch.setattr(RxPhoto, "_jpeg_header_map", {})
+    header = frame_jpeg_header()
+    assert len(header) == 623
+    body = b"scan data" * 100
+    good = header + body
+    full = RxPhoto(upright=False, quality="HIGH", resolution=720)
+    queue = await full.attach(FakeFrame())
+
+    # a packet lost from the header, a photo cut short, an empty photo
+    for damaged in (good[:240] + good[480:], good[:300], b""):
+        full.handle_data(bytes([full.final_chunk_flag]) + damaged)
+        await asyncio.wait_for(queue.get(), timeout=2.0)
+        assert not RxPhoto.has_jpeg_header("HIGH", 720)
+
+    # the next good photo supplies the header, and raw photos then work
+    full.handle_data(bytes([full.final_chunk_flag]) + good)
+    await asyncio.wait_for(queue.get(), timeout=2.0)
+    assert RxPhoto.has_jpeg_header("HIGH", 720)
+
+    raw = RxPhoto(is_raw=True, upright=False, quality="HIGH", resolution=720)
+    queue = await raw.attach(FakeFrame())
+    raw.handle_data(bytes([raw.final_chunk_flag]) + body)
+    assert await asyncio.wait_for(queue.get(), timeout=2.0) == good

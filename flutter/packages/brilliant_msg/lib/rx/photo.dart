@@ -6,6 +6,28 @@ import 'package:logging/logging.dart';
 
 final _log = Logger("RxPhoto");
 
+/// Length of the JPEG header that Frame sends, and leaves out of raw images
+const _jpegHeaderLength = 623;
+
+/// The header of a complete JPEG image, or null if it can't be used for raw images:
+/// its segments must run unbroken to the start of the scan data, exactly where a raw
+/// image begins. Halo's header is 629 bytes, and Halo doesn't send headerless JPEGs.
+Uint8List? _jpegHeader(Uint8List image) {
+  if (image.length < _jpegHeaderLength || image[0] != 0xff || image[1] != 0xd8) {
+    return null;
+  }
+
+  int pos = 2;
+  while (pos + 4 <= _jpegHeaderLength && image[pos] == 0xff) {
+    final marker = image[pos + 1];
+    pos += 2 + (image[pos + 2] << 8 | image[pos + 3]);
+    if (marker == 0xda) { // start of scan, the last segment of the header
+      return pos == _jpegHeaderLength ? image.sublist(0, pos) : null;
+    }
+  }
+  return null;
+}
+
 /// Returns a photo as a JPEG image from Frame.
 /// Note: The camera sensor on Frame is rotated 90 degrees clockwise, so raw images are rotated, but by default
 /// RxPhoto will correct this by rotating -90 degrees.
@@ -105,7 +127,12 @@ class RxPhoto {
           if (!isRaw) {
             String key = '${quality}_$resolution';
             if (!jpegHeaderMap.containsKey(key)) {
-              jpegHeaderMap[key] = finalImageBytes.sublist(0, 623);
+              final header = _jpegHeader(finalImageBytes);
+              if (header != null) {
+                jpegHeaderMap[key] = header;
+              } else {
+                _log.fine('Not storing the JPEG header for $key: not a complete $_jpegHeaderLength-byte header');
+              }
             }
           }
 
