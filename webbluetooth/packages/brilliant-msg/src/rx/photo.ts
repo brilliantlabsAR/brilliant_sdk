@@ -175,9 +175,7 @@ export class RxPhoto {
         this.queue = new AsyncQueue<Uint8Array>();
         this._imageDataChunks = []; // Reset image data
 
-        // Note: Python's `_image_data.extend(self._jpeg_header_map[key])` for pre-populating
-        // raw image data isn't directly done here. The header is prepended in _processCompleteImage.
-        // This matches the logic flow where `isRaw` determines prepending.
+        // For raw images the JPEG header is prepended in _processCompleteImage.
 
         frame.registerDataResponseHandler(
             this,
