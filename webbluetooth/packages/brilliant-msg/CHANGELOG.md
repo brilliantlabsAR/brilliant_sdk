@@ -1,4 +1,4 @@
-## Unreleased
+## 3.2.1
 
 * `RxPhoto`: the JPEG header of a damaged photo is no longer saved for raw photos. If the first full photo at a quality and resolution had lost data from its header, every raw photo there was broken until the app restarted; now the next good full photo supplies the header. `hasJpegHeader()` now stays false on Halo, whose header is 629 bytes: `frame.camera.read_raw()` returns sensor data there, not a JPEG without its header, so raw photos only work on Frame
 

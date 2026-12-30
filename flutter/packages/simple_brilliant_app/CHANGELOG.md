@@ -1,4 +1,4 @@
-## Unreleased
+## 9.1.3
 
 * `BrilliantVisionAppState.capture()` always requests a full JPEG. Once a photo had been taken it requested later ones at the same quality and resolution without their JPEG header, but received them as full photos, so they could not be decoded
 
