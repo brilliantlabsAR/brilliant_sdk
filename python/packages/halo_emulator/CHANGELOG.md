@@ -7,6 +7,12 @@
   CPU fault or CPU lockup, or `nil` if there has been none. The emulator never takes such a reset, so it
   always returns `nil`
 
+### Changed
+
+* `frame.camera.read()` serves JPEGs in the format Halo's encoder produces: the same 629-byte header and
+  quantization tables, 4:4:4 colour, and a restart marker after every row of blocks. It served Pillow's
+  default format, whose header is 623 bytes, like Frame's
+
 ### Fixed
 
 * `EmulatorBrilliantMsg` now passes one tab-separated string per Lua

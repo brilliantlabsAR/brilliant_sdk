@@ -430,7 +430,9 @@ asynchronous (`image_ready()` turns true about 50 ms later, set
 exhausted. The picture is a built-in test card, or whatever
 `emu.set_camera_image()` was given (a PIL image, a path, or encoded image
 bytes, scaled to 640x480). `quality` chooses the JPEG compression; with the
-test card the sizes are close to a device's (about 85/47/26/17 KB).
+test card the sizes are close to a device's (about 78/42/23/12 KB). The JPEG
+has the firmware encoder's format: the same 629-byte header and quantization
+tables, 4:4:4 colour, and a restart marker after every row of blocks.
 `emu.inject_camera_capture_error()` makes the next capture fail the way a
 device reports a frame that never arrived. Starting a new VM drops the
 picture, and `power_save(true)` cancels a capture still in progress.

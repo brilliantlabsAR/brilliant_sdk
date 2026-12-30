@@ -2,6 +2,7 @@
 device-side camera library running end to end."""
 from __future__ import annotations
 
+import hashlib
 import re
 
 import io
@@ -155,6 +156,29 @@ def test_argument_types(lua, emulator):
     assert err(lua, "frame.camera.capture{quality={}}") == (
         "bad field 'quality' (string expected, got table)"
     )
+
+
+# sha256 of the first 629 bytes of photos from a Halo (firmware 0.8.34)
+HALO_JPEG_HEADERS = {
+    "VERY_HIGH": "3a6097727cedf0bb2a0c194f5c53bd4fbeab0f5e82baad262f4134c699e718ef",
+    "HIGH": "c1083dc480e058393879eabc4b7cebb7614bae734e403b9f3d48f9e2d299f95a",
+    "MEDIUM": "d686d4c938f7766c09eebd75add2e16f2faee14eb4debffc35a570d045c78ef9",
+    "LOW": "e2b7b90046de9a1269fa329c841d1aba5ccc112a7bd95ccfcd005372c3facdbd",
+    "VERY_LOW": "e2b7b90046de9a1269fa329c841d1aba5ccc112a7bd95ccfcd005372c3facdbd",
+}
+
+
+@pytest.mark.parametrize("quality", HALO_JPEG_HEADERS)
+def test_jpeg_has_the_same_header_and_restart_markers_as_a_halo(lua, quality):
+    lua(f"frame.camera.power_save(false) frame.camera.capture{{quality='{quality}'}}")
+    jpeg = read_all(lua)
+    assert hashlib.sha256(jpeg[:629]).hexdigest() == HALO_JPEG_HEADERS[quality]
+    # one restart marker after each of the 60 rows of blocks, the last included
+    assert re.findall(rb"\xff([\xd0-\xd7])", jpeg[629:]) == [
+        bytes([0xD0 + row % 8]) for row in range(60)
+    ]
+    assert jpeg.endswith(b"\xff\xd3\xff\xd9")
+    Image.open(io.BytesIO(jpeg)).load()
 
 
 def test_read_serves_a_jpeg_and_read_raw_a_bayer_frame(lua):

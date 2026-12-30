@@ -30,16 +30,52 @@ WIDTH, HEIGHT = 640, 480
 # Firmware's JPEG buffer; a picture never exceeds it
 JPEG_BUFFER_SIZE = 131072
 
-# capture{quality=} names -> Pillow quality. With the test card these give
-# about the firmware's JPEG sizes (roughly 80/47/25/16/16 KB); LOW and
-# VERY_LOW are the same level on firmware too
-_QUALITY = {
-    "VERY_HIGH": 90,
-    "HIGH": 80,
-    "MEDIUM": 62,
-    "LOW": 45,
-    "VERY_LOW": 45,
-}
+# The firmware encoder's (libmpix JPEGENC) quantization tables at MEDIUM, in
+# row order: the example tables of the JPEG standard
+_QUANT_LUMA = (
+    16, 11, 10, 16, 24, 40, 51, 61, 12, 12, 14, 19, 26, 58, 60, 55,
+    14, 13, 16, 24, 40, 57, 69, 56, 14, 17, 22, 29, 51, 87, 80, 62,
+    18, 22, 37, 56, 68, 109, 103, 77, 24, 35, 55, 64, 81, 104, 113, 92,
+    49, 64, 78, 87, 103, 121, 120, 101, 72, 92, 95, 98, 112, 100, 103, 99,
+)
+_QUANT_CHROMA = (
+    17, 18, 24, 47, 99, 99, 99, 99, 18, 21, 26, 66, 99, 99, 99, 99,
+    24, 26, 56, 99, 99, 99, 99, 99, 47, 66, 99, 99, 99, 99, 99, 99,
+) + (99,) * 32
+
+# capture{quality=} names -> encoder level, whose tables are the ones above
+# divided by 4 or 2, as they are, or doubled. LOW and VERY_LOW are the same
+# level on firmware too
+_QUALITY = {"VERY_HIGH": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3, "VERY_LOW": 3}
+_MAX_LEVEL = 3
+
+
+def _encode_jpeg(img: Image.Image, level: int) -> bytes:
+    """Encode like the firmware: 4:4:4 with a restart marker after every row
+    of blocks, and the same 629-byte header."""
+    buf = io.BytesIO()
+    img.save(
+        buf, format="JPEG", subsampling=0, restart_marker_rows=1,
+        qtables=[[(q << level) >> 2 for q in table]
+                 for table in (_QUANT_LUMA, _QUANT_CHROMA)],
+    )
+    jpeg = bytearray(buf.getvalue())
+    # The firmware's encoder leaves the pixel density at 0 dpi and numbers the
+    # colour components from 0, in the frame header and the scan header
+    jpeg[13:18] = b"\x01\x00\x00\x00\x00"
+    sof = jpeg.index(b"\xff\xc0\x00\x11")
+    sos = jpeg.index(b"\xff\xda\x00\x0c")
+    for i in range(3):
+        jpeg[sof + 10 + 3 * i] = i
+        jpeg[sos + 5 + 2 * i] = i
+    # Pillow writes the restart interval just before the scan header; firmware
+    # puts it before the frame header, and ends the last row with a restart
+    # marker too
+    dri = jpeg[sos - 6:sos]
+    last_row = bytes([0xFF, 0xD0 + (img.height // 8 - 1) % 8])
+    return bytes(
+        jpeg[:sof] + dri + jpeg[sof:sos - 6] + jpeg[sos:-2] + last_row + jpeg[-2:]
+    )
 
 # ---- frame.camera.mpix tables (libmpix v1.2.0, in enum order) ----
 
@@ -180,14 +216,12 @@ class CameraStub:
     def _source(self) -> Image.Image:
         return self._image if self._image is not None else _test_card()
 
-    def _encode(self, quality: int) -> bytes:
-        img = self._source()
+    def _encode(self, level: int) -> bytes:
         while True:
-            buf = io.BytesIO()
-            img.save(buf, format="JPEG", quality=quality)
-            if buf.tell() <= JPEG_BUFFER_SIZE or quality <= 5:
-                return buf.getvalue()
-            quality -= 10
+            jpeg = _encode_jpeg(self._source(), level)
+            if len(jpeg) <= JPEG_BUFFER_SIZE or level == _MAX_LEVEL:
+                return jpeg
+            level += 1
 
     def _ready(self) -> bool:
         return self._ready_at is not None and time.monotonic() >= self._ready_at
