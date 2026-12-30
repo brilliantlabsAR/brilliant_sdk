@@ -3,6 +3,30 @@ import { AsyncQueue } from '../async-queue';
 
 import jpeg from 'jpeg-js';
 
+/** Length of the JPEG header that Frame sends, and leaves out of raw images. */
+const JPEG_HEADER_LENGTH = 623;
+
+/**
+ * The header of a complete JPEG image, or null if it can't be used for raw images:
+ * its segments must run unbroken to the start of the scan data, exactly where a raw
+ * image begins. Halo's header is 629 bytes, and Halo doesn't send headerless JPEGs.
+ */
+function jpegHeader(image: Uint8Array): Uint8Array | null {
+    if (image.length < JPEG_HEADER_LENGTH || image[0] !== 0xff || image[1] !== 0xd8) {
+        return null;
+    }
+
+    let pos = 2;
+    while (pos + 4 <= JPEG_HEADER_LENGTH && image[pos] === 0xff) {
+        const marker = image[pos + 1];
+        pos += 2 + (image[pos + 2] << 8 | image[pos + 3]);
+        if (marker === 0xda) { // start of scan, the last segment of the header
+            return pos === JPEG_HEADER_LENGTH ? image.slice(0, pos) : null;
+        }
+    }
+    return null;
+}
+
 /** Defines the available JPEG quality settings. */
 export type JpegQuality = 'VERY_LOW' | 'LOW' | 'MEDIUM' | 'HIGH' | 'VERY_HIGH';
 
@@ -142,10 +166,12 @@ export class RxPhoto {
             if (this.quality && this.resolution) {
                 const key = `${this.quality}_${this.resolution}`;
                 if (!RxPhoto._jpegHeaderMap[key]) {
-                    // The Python version uses a fixed size (623 bytes) for the header.
-                    // Ensure this is appropriate for all JPEGs or adjust if necessary.
-                    const headerCandidate = finalImageBytes.slice(0, 623);
-                    RxPhoto._jpegHeaderMap[key] = headerCandidate;
+                    const header = jpegHeader(finalImageBytes);
+                    if (header) {
+                        RxPhoto._jpegHeaderMap[key] = header;
+                    } else {
+                        console.debug(`RxPhoto: Not storing the JPEG header for ${key}: not a complete ${JPEG_HEADER_LENGTH}-byte header`);
+                    }
                 }
             }
         }
